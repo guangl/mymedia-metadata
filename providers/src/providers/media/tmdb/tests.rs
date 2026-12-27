@@ -1,5 +1,5 @@
 // Adapted for MyMedia from guangl/collect-metadata 4552833 (Apache-2.0).
-use super::{Tmdb, candidate, fields};
+use super::{Tmdb, artwork, candidate, fields, image, namespace, rating};
 use crate::providers::media::MediaKind;
 use axum::{
     Json, Router,
@@ -155,4 +155,134 @@ fn maps_tmdb_movies_and_series_without_confusing_localized_and_original_fields()
 fn skips_unrelated_english_logo() {
     let data = json!({"original_language":"ja","images":{"logos":[{"file_path":"/en.png","width":800,"iso_639_1":"en"}]}});
     assert!(!fields(MediaKind::Movie, 100, &data, "zh-CN").contains_key("logo_url"));
+}
+
+#[test]
+fn filters_bad_ids_artwork_video_keys_and_empty_ratings() {
+    for key in ["a b", &"x".repeat(8193)] {
+        assert!(Tmdb::new(key).is_none());
+    }
+    assert!(Tmdb::new("a-b_c.d").is_some());
+    assert!(candidate(MediaKind::Movie, &json!({"id":0,"title":"Orbit"})).is_none());
+    for path in ["/", "/../../", "/url?p"] {
+        assert!(image(&json!(path), "w342").is_none());
+    }
+    assert!(rating(&json!({"vote_count":0,"vote_average":8})).is_null());
+    let images = json!({"original_language":"ja","images":{
+        "backdrops":[
+            {"file_path":"/small.jpg","width":600,"aspect_ratio":1.77},
+            {"file_path":"/small.jpg","width":600,"aspect_ratio":1.77,"iso_639_1":"ja"},
+            {"file_path":"/portrait.jpg","width":1200,"aspect_ratio":0.7},
+            {"file_path":"/valid.jpg","width":1400,"aspect_ratio":1.77,"iso_639_1":"ja"},
+            {"file_path":"/en.jpg","width":1200,"aspect_ratio":1.77,"iso_639_1":"en"},
+            {"file_path":"/other.jpg","width":1200,"aspect_ratio":1.77,"iso_639_1":"ja"},
+            {"file_path":"/alt.jpg","width":1200,"aspect_ratio":1.77,"iso_639_1":"de"}
+        ],
+        "logos":[{"file_path":"/small.png","width":50,"iso_639_1":"zh"}]}});
+    assert!(artwork(&images, "logos", "zh-CN", true, "original").is_none());
+    assert!(artwork(&images, "backdrops", "zh-CN", false, "original").is_none());
+    assert!(
+        artwork(&images, "backdrops", "zh-CN", true, "original")
+            .unwrap()
+            .ends_with("/valid.jpg")
+    );
+    let data = json!({"id":1,"name":"Orbit","original_language":"en",
+        "videos":{"results":[{"key":""},{"key":"a".repeat(65)},{"key":"123","site":"Vimeo"},{"key":"abc","site":"Vimeo"}]},
+        "content_ratings":{"results":[{"iso_3166_1":"CN","rating":"PG"}]},"watch/providers":{"results":{"US":{}}},
+        "translations":{"translations":[{},{"iso_639_1":"de"},{"iso_639_1":"en","data":{"overview":"Story"}}]},
+        "production_countries":[{"name":"China"}],"external_ids":{"tvdb_id":12}});
+    assert!(artwork(&images, "backdrops", "ja", true, "original").is_some());
+    let mut original = images.clone();
+    original["original_language"] = json!("fr");
+    assert!(
+        artwork(&original, "backdrops", "de", true, "original")
+            .unwrap()
+            .ends_with("/alt.jpg")
+    );
+    original["images"]["backdrops"][6]["iso_639_1"] = json!("en");
+    assert!(
+        artwork(&original, "backdrops", "de", true, "original")
+            .unwrap()
+            .ends_with("/valid.jpg")
+    );
+    let synopsis = fields(
+        MediaKind::Movie,
+        1,
+        &json!({"original_language":"en","overview":"Text"}),
+        "en",
+    );
+    assert!(synopsis.values().any(|v| v == "Text"));
+    let mut data = data;
+    data["aggregate_credits"] = json!({"crew":[{"name":"Tom","jobs":[{"job":"Director"}]}]});
+    data["season_details"] = json!([{"episodes":[{"id":1}]}]);
+    let mapped = fields(MediaKind::Series, 1, &data, "zh-CN");
+    assert_eq!(mapped["videos"].as_array().unwrap().len(), 1);
+    assert_eq!(mapped["videos"][0]["url"], "https://vimeo.com/123");
+}
+
+#[tokio::test]
+async fn handles_partial_seasons_video_fallback_and_provider_errors() {
+    let app=Router::new()
+        .route("/authentication",get(||async{Json(json!({"success":1}))}))
+        .route("/tv/{id}",get(|Path(id):Path<u32>|async move{
+            match id {
+                1=>Json(json!({"id":42})).into_response(),
+                2=>StatusCode::NOT_FOUND.into_response(),
+                3=>StatusCode::UNAUTHORIZED.into_response(),
+                4=>Json(json!({"id":4})).into_response(),
+                _=>Json(json!({"id":id,"name":"Orbit","seasons":[{"season_number":1},{"season_number":2},{"season_number":3}],
+                    "videos":{"results":if id==9{json!([{"type":"Trailer"}])}else{json!([])}}})).into_response()
+            }
+        }))
+        .route("/tv/{id}/videos",get(|Path(id):Path<u32>|async move{
+            match id {5=>StatusCode::NOT_FOUND.into_response(),6=>Json(json!({"id":6})).into_response(),
+            7=>Json(json!({"id":7,"results":[]})).into_response(),_=>Json(json!({"id":99})).into_response()}
+        }))
+        .route("/tv/{id}/season/{n}", get(|Path((_,n)):Path<(u32,u32)>|async move{
+            Json(match n{1=>json!({"season_number":1,"episodes":[{"episode_number":1,"season_number":1}]}),2=>json!({"season_number":2}),_=>json!({"season_number":7,"episodes":[]})})
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut api = Tmdb::new("fixture").unwrap();
+    api.api_root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = Client::new();
+    assert!(api.validate(&client).await.is_err());
+    for id in 1..=3 {
+        let result = api.search_id(&client, MediaKind::Series, id, "en").await;
+        assert_eq!(result.is_ok(), id == 2);
+    }
+    assert!(
+        api.details(&client, MediaKind::Series, 4, "zh")
+            .await
+            .fields
+            .is_empty()
+    );
+    for id in 5..=10 {
+        let result = api
+            .details(
+                &client,
+                MediaKind::Series,
+                id,
+                if id == 10 { "en" } else { "zh" },
+            )
+            .await;
+        assert_eq!(result.status, "partial");
+        assert_eq!(result.data["season_details"].as_array().unwrap().len(), 1);
+        assert_eq!(result.data["videos_fallback_en"].is_object(), id == 7);
+    }
+    assert_eq!(
+        api.work_details(&client, MediaKind::Series, 5, "zh", false)
+            .await
+            .status,
+        "ok"
+    );
+    task.abort();
+    let _ = task.await;
+    assert!(api.validate(&client).await.is_err());
+}
+
+#[test]
+#[should_panic(expected = "TMDB only provides movie and series metadata")]
+fn no_private_namespace() {
+    namespace(MediaKind::Av);
 }

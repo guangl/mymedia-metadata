@@ -11,14 +11,16 @@ export RUSTC="$rustc_path"
 export RUSTDOC="$(rustup which --toolchain "$toolchain" rustdoc)"
 export PATH="$(dirname "$RUSTC"):$PATH"
 
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 mkdir -p coverage
 variables=$(cargo llvm-cov show-env --branch --sh)
 eval "$variables"
 
 build_tests() {
-  rm -f coverage/{llvm.json,tests.log,targets.jsonl}
+  rm -f coverage/{llvm.json,llvm.lcov,tests.log,targets.jsonl}
   cargo llvm-cov clean --workspace
-  cargo test --locked --no-run --message-format=json-render-diagnostics > coverage/targets.jsonl
+  cargo build --locked --bin mymedia-metadata
+  cargo test --locked --workspace --no-run --message-format=json-render-diagnostics > coverage/targets.jsonl
 }
 
 run_tests() {
@@ -40,11 +42,14 @@ run_tests() {
     wait "${pids[$i]}" || failed=1
   done
   cat "${logs[@]}" | tee coverage/tests.log
+  PYTHONOPTIMIZE=0 python3 tests/contract.py "$CARGO_TARGET_DIR/debug/mymedia-metadata" | tee -a coverage/tests.log
   return "$failed"
 }
 
 report() {
-  cargo llvm-cov report --json --output-path coverage/llvm.json \
+  cargo llvm-cov report -p metadata-providers -p mymedia-metadata --lcov --output-path coverage/llvm.lcov \
+    --ignore-filename-regex '(/tests/|/tests\.rs$)'
+  cargo llvm-cov report -p metadata-providers -p mymedia-metadata --json --output-path coverage/llvm.json \
     --ignore-filename-regex '(/tests/|/tests\.rs$)'
 }
 
@@ -52,6 +57,6 @@ case "${1:-all}" in
   build) build_tests ;;
   run) run_tests ;;
   report) report ;;
-  all) build_tests; run_tests; report; python3 ci/check_coverage.py ;;
+  all) python3 ci/test_check_coverage.py; build_tests; run_tests; report; python3 ci/check_coverage.py ;;
   *) echo '请选择 build、run、report，或不传参数执行全部检查。' >&2; exit 1 ;;
 esac

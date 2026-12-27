@@ -32,6 +32,7 @@ pub(super) async fn search(client: &Client, query: &str) -> Result<Vec<Candidate
             let show = &hit["show"];
             let id = show["id"].as_u64()?;
             Some(Candidate {
+                original_title: None,
                 provider: MediaProvider::Tvmaze,
                 id: id.to_string(),
                 title: show["name"].as_str()?.to_owned(),

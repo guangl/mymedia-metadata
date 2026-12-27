@@ -359,6 +359,7 @@ fn candidate(kind: MediaKind, data: &Value) -> Option<Candidate> {
         match_titles.push(original.to_owned());
     }
     Some(Candidate {
+        original_title: original_title(kind, data).map(str::to_owned),
         provider: MediaProvider::Tmdb,
         id: id.to_string(),
         title: title.to_owned(),

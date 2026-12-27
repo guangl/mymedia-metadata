@@ -37,7 +37,7 @@ fn classes(kind: MediaKind) -> &'static [&'static str] {
     }
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.strip_prefix('Q')
         .and_then(|digits| digits.parse::<u64>().ok())
         .is_some_and(|id| id > 0)
@@ -78,12 +78,16 @@ async fn entities(
     }
 }
 
-pub fn search_query(kind: MediaKind, query: &str) -> String {
-    let filter = classes(kind)
+pub(crate) fn class_filter(kind: MediaKind) -> String {
+    classes(kind)
         .iter()
         .map(|id| format!("P31={id}"))
         .collect::<Vec<_>>()
-        .join("|");
+        .join("|")
+}
+
+pub fn search_query(kind: MediaKind, query: &str) -> String {
+    let filter = class_filter(kind);
     let title = query.replace(['"', '\\'], " ");
     format!("\"{}\" haswbstatement:{filter}", title.trim())
 }
@@ -167,6 +171,11 @@ pub(super) async fn search(
                 return None;
             }
             Some(Candidate {
+                original_title: claim_values(entity, "P1476")
+                    .filter_map(|v| v["text"].as_str())
+                    .find(|name| Some(*name) != title(entity))
+                    .or_else(|| entity["labels"]["en"]["value"].as_str())
+                    .map(str::to_owned),
                 provider: MediaProvider::Wikidata,
                 id,
                 title: title(entity)?.to_owned(),

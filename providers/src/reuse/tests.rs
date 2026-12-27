@@ -63,3 +63,33 @@ async fn shares_temporary_negative_results_without_masking_other_inputs() {
     let other = digest(&[b"completion", b"other"]);
     assert!(recent(other, async { Err(()) }).await.is_err());
 }
+
+#[tokio::test]
+async fn evicts_by_count_and_bytes_and_bypasses_scalars() {
+    for error in [json!(null), json!(false), json!(0), json!("")] {
+        assert!(!api_error(&json!({"error":error})));
+    }
+    let key = |i| {
+        let mut bytes = [13; 32];
+        bytes[1] = i;
+        blake3::Hash::from_bytes(bytes)
+    };
+    let fetch = |i, body: String| recent(key(i), async move { Ok::<_, ()>(Some(body)) });
+    for i in 0..33 {
+        fetch(i, "[]".into()).await.unwrap();
+    }
+    assert_eq!(fetch(0, "{}".into()).await.unwrap().unwrap(), "{}");
+    for i in 33..35 {
+        fetch(i, json!({"long":"x".repeat(300_000)}).to_string())
+            .await
+            .unwrap();
+    }
+    assert_eq!(fetch(33, "[]".into()).await.unwrap().unwrap(), "[]");
+    for (i, body) in [
+        (36, "1".into()),
+        (37, json!(["x".repeat(525_000)]).to_string()),
+    ] {
+        fetch(i, body).await.unwrap();
+        assert_eq!(fetch(i, "{}".into()).await.unwrap().unwrap(), "{}");
+    }
+}

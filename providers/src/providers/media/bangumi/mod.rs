@@ -165,3 +165,6 @@ impl Bangumi {
         (episodes, false)
     }
 }
+
+#[cfg(test)]
+mod tests;

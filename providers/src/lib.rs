@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod document;
 pub mod providers;
 pub mod reuse;
+pub mod subscriptions;
 #[cfg(test)]
 mod tests;
 
@@ -53,21 +54,22 @@ impl Catalog {
                 .unwrap_or(""),
             _ => "",
         };
+        let base = self.provider_base(q.provider);
+        q.request(&self.client, &base, if base == q.base() { key } else { "" })
+    }
+
+    fn provider_base(&self, provider: MediaProvider) -> String {
         #[cfg(debug_assertions)]
         if let Some(port) = std::env::var("MYMEDIA_FIXTURE_PORT")
             .ok()
             .and_then(|p| p.parse::<u16>().ok())
         {
-            return q.request(
-                &self.client,
-                &format!("http://127.0.0.1:{port}/{}", q.provider.code()),
-                "",
-            );
+            return format!("http://127.0.0.1:{port}/{}", provider.code());
         }
-        q.request(&self.client, q.base(), key)
+        provider.base().into()
     }
 
-    async fn validate(&self, provider: MediaProvider) -> Result<(), String> {
+    pub async fn validate(&self, provider: MediaProvider) -> Result<(), String> {
         match provider {
             MediaProvider::Tmdb => {
                 self.tmdb
@@ -92,8 +94,7 @@ impl Catalog {
             .trim_start_matches('《')
             .trim_end_matches('》')
             .trim();
-        if kind == MediaKind::Av
-            || query.is_empty()
+        if query.is_empty()
             || query.chars().count() > 160
             || !query.chars().any(char::is_alphanumeric)
         {

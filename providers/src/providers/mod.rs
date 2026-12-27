@@ -243,3 +243,6 @@ pub fn text(node: ElementRef<'_>) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[cfg(test)]
+mod tests;

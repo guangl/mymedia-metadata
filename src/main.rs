@@ -9,12 +9,14 @@ mod http;
 #[cfg(test)]
 mod tests;
 
+fn bind_address(value: Option<String>) -> Result<SocketAddr, std::net::AddrParseError> {
+    value.as_deref().unwrap_or("127.0.0.1:8789").parse()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
-    let address: SocketAddr = env::var("MYMEDIA_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8789".into())
-        .parse()?;
+    let address = bind_address(env::var("MYMEDIA_BIND").ok())?;
     let token = env::var("MYMEDIA_METADATA_TOKEN").unwrap_or_default();
     let catalog = Catalog::new(
         &env::var("MYMEDIA_TMDB_API_KEY").unwrap_or_default(),
@@ -23,20 +25,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = http::router(catalog, token)?;
     let listener = TcpListener::bind(address).await?;
     eprintln!("元数据服务正在监听 {}", listener.local_addr()?);
+    #[cfg(unix)]
+    let mut terminate = unix_signal(SignalKind::terminate())?;
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            #[cfg(unix)]
+            tokio::select! {
+                _=terminate.recv()=>{},
+                _=signal::ctrl_c()=>{},
+            }
+            #[cfg(not(unix))]
+            let _ = signal::ctrl_c().await;
+        })
         .await?;
     Ok(())
-}
-
-async fn shutdown() {
-    #[cfg(unix)]
-    if let Ok(mut terminate) = unix_signal(SignalKind::terminate()) {
-        tokio::select! {
-            _=terminate.recv()=>{},
-            _=signal::ctrl_c()=>{},
-        }
-        return;
-    }
-    let _ = signal::ctrl_c().await;
 }

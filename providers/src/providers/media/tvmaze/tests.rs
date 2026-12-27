@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 
 #[test]
 fn distinguishes_reduced_show_details_from_missing_or_conflicting_data() {
+    assert_eq!(
+        combine_details(1, Err(Failure::NotFound), Ok(json!([]))).status,
+        "not_found"
+    );
+    assert!(fields(&json!({"rating":{"average":9.1}})).contains_key("rating"));
     let show = json!({"id":27,"name":"A series"});
     let episodes = json!([{"id":53,"season":1,"number":1,"name":"First"}]);
     let partial = combine_details(27, Ok((show.clone(), true)), Ok(episodes.clone()));
@@ -48,4 +53,18 @@ fn uses_streaming_channel_and_ignores_incomplete_cast_credits() {
     assert_eq!(result["cast"], json!(["Ada"]));
     data["network"] = json!({"name":"TV"});
     assert_eq!(fields(&data)["network"], "TV");
+}
+
+#[test]
+fn rejects_empty_names_and_invalid_episode_indexes() {
+    let details = |name: &str, embed: Value, episodes: Value| {
+        combine_details(
+            1,
+            Ok((json!({"id":1,"name":name,"_embedded":embed}), false)),
+            Ok(episodes),
+        )
+    };
+    assert_eq!(details(" ", Value::Null, json!([])).status, "unavailable");
+    assert_eq!(details("a", Value::Null, json!({})).status, "partial");
+    assert_eq!(details("a", Value::Null, json!([])).status, "ok");
 }

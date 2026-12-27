@@ -63,11 +63,14 @@ pub struct Endpoint {
     client: Client,
 }
 
+fn unavailable(_: reqwest::Error) -> &'static str {
+    UNAVAILABLE
+}
+
 impl Endpoint {
     pub fn new(address: &str, token: &str) -> Result<Self, String> {
         let mut url = Url::parse(address).map_err(|_| "元数据服务地址无效")?;
         if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -77,8 +80,9 @@ impl Endpoint {
         {
             return Err("请检查元数据服务地址和访问令牌".into());
         }
+        // Parsed HTTP(S) URLs are hierarchical and always have a host.
         url.path_segments_mut()
-            .map_err(|_| "元数据服务地址无效")?
+            .expect("HTTP URL")
             .pop_if_empty()
             .push("v1")
             .push("");
@@ -87,7 +91,7 @@ impl Endpoint {
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(65))
             .build()
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(unavailable)?;
         Ok(Self {
             url,
             token: token.into(),
@@ -114,12 +118,12 @@ impl Endpoint {
     ) -> Result<T, String> {
         let mut response = self
             .client
-            .post(self.url.join(action).map_err(|_| UNAVAILABLE)?)
+            .post(self.url.join(action).expect("static metadata action"))
             .bearer_auth(&self.token)
             .json(query)
             .send()
             .await
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(unavailable)?;
         let status = response.status().as_u16();
         match status {
             200 | 422 => (),
@@ -142,24 +146,37 @@ impl Endpoint {
     }
 }
 
-impl Backend {
+impl Catalog {
     pub async fn search(&self, q: Search) -> Result<SearchResult, String> {
         check(q.kind, &q.language)?;
-        match self {
-            Self::Local(c) => {
-                c.gather_candidates(q.kind, &q.query, q.provider, &q.language)
-                    .await
-            }
-            Self::Remote(endpoint) => endpoint.post("search", &q).await,
-        }
+        self.gather_candidates(q.kind, &q.query, q.provider, &q.language)
+            .await
     }
 
     pub async fn details(&self, q: Details) -> Result<LookupResponse, String> {
         check(q.kind, &q.language)?;
-        let key = crate::work_key(q.kind, q.provider, &q.id)?;
+        self.gather_media(q.kind, q.provider, &q.id, &q.language)
+            .await
+    }
+}
+
+impl Backend {
+    pub async fn search(&self, q: Search) -> Result<SearchResult, String> {
         match self {
-            Self::Local(c) => c.gather_media(q.kind, q.provider, &q.id, &q.language).await,
+            Self::Local(c) => c.search(q).await,
             Self::Remote(endpoint) => {
+                check(q.kind, &q.language)?;
+                endpoint.post("search", &q).await
+            }
+        }
+    }
+
+    pub async fn details(&self, q: Details) -> Result<LookupResponse, String> {
+        match self {
+            Self::Local(c) => c.details(q).await,
+            Self::Remote(endpoint) => {
+                check(q.kind, &q.language)?;
+                let key = crate::work_key(q.kind, q.provider, &q.id)?;
                 let result: LookupResponse = endpoint.post("details", &q).await?;
                 let v = &result.record;
                 if v["schema_version"] != 2

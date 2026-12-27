@@ -31,14 +31,20 @@ pub enum Operation {
     },
 }
 
-impl Document {
-    pub fn base(&self) -> &'static str {
-        match self.provider {
+impl MediaProvider {
+    pub fn base(self) -> &'static str {
+        match self {
             MediaProvider::Tmdb => "https://api.themoviedb.org/3",
             MediaProvider::Bangumi => "https://api.bgm.tv/v0",
             MediaProvider::Tvmaze => "https://api.tvmaze.com",
             MediaProvider::Wikidata => "https://www.wikidata.org",
         }
+    }
+}
+
+impl Document {
+    pub fn base(&self) -> &'static str {
+        self.provider.base()
     }
 
     pub fn request(&self, client: &Client, base: &str, key: &str) -> Option<RequestBuilder> {

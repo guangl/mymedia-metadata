@@ -103,6 +103,8 @@ pub struct Candidate {
     pub provider: MediaProvider,
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_title: Option<String>,
     pub match_titles: Vec<String>,
     pub year: Option<u16>,
     pub original_languages: Vec<String>,
@@ -132,7 +134,15 @@ pub(crate) async fn search(
     language: &str,
     selected: Option<MediaProvider>,
 ) -> SearchResult {
-    if let Some(raw_id) = tmdb_id_query(query) {
+    if kind == MediaKind::Av {
+        return SearchResult {
+            candidates: vec![],
+            notes: vec!["仅支持公开电影与剧集".into()],
+        };
+    }
+    if let Some(raw_id) =
+        tmdb_id_query(query).filter(|_| selected.is_none_or(|p| p == MediaProvider::Tmdb))
+    {
         let result = match (tmdb, tmdb::id(raw_id)) {
             (Some(tmdb), Some(id)) => search_within(tmdb.search_id(client, kind, id, language))
                 .await
@@ -151,7 +161,9 @@ pub(crate) async fn search(
             },
         };
     }
-    if let Some(raw_id) = bangumi::id_query(query) {
+    if let Some(raw_id) =
+        bangumi::id_query(query).filter(|_| selected.is_none_or(|p| p == MediaProvider::Bangumi))
+    {
         return match bangumi::id(raw_id) {
             Some(id) => match search_within(bangumi.search_id(client, kind, id)).await {
                 Ok(candidates) => SearchResult {
@@ -216,7 +228,7 @@ pub(crate) async fn search(
             }
         }),
         search_within(async {
-            if kind != MediaKind::Av && !wikidata::valid_id(query) {
+            if !wikidata::valid_id(query) {
                 bangumi.search(client, kind, query).await
             } else {
                 Ok(Vec::new())

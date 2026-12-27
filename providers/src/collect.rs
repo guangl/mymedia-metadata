@@ -45,7 +45,7 @@ pub fn make_lookup(
         }
     }
 
-    let record = serde_json::to_value(Lookup {
+    let record = encode(Lookup {
         schema_version: 2,
         media_type,
         query,
@@ -53,9 +53,12 @@ pub fn make_lookup(
         fields,
         field_sources,
         sources,
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     Ok(LookupResponse { record })
+}
+
+pub(crate) fn encode(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
 #[derive(Deserialize, Serialize)]

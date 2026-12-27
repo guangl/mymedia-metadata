@@ -8,14 +8,17 @@ use axum::{
 };
 use metadata_providers::{
     Catalog,
-    api::{Backend, Details, Problem, Search, Validate},
+    api::{Details, Problem, Search, Validate},
     document::Document,
+    subscriptions::Query,
 };
+use reqwest::RequestBuilder;
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
 struct Service {
-    backend: Backend,
+    catalog: Catalog,
     authorization: String,
     permits: Semaphore,
 }
@@ -34,7 +37,11 @@ async fn guard(State(state): State<Shared>, request: Request, next: Next) -> Res
     let Ok(_permit) = state.permits.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let mut response = timeout(Duration::from_secs(60), next.run(request))
+    with_deadline(next.run(request)).await
+}
+
+pub(super) async fn with_deadline(future: impl Future<Output = Response>) -> Response {
+    let mut response = timeout(Duration::from_secs(60), future)
         .await
         .unwrap_or_else(|_| StatusCode::GATEWAY_TIMEOUT.into_response());
     response.headers_mut().insert(
@@ -46,16 +53,31 @@ async fn guard(State(state): State<Shared>, request: Request, next: Next) -> Res
 
 // Keep upstream status and retry vetoes, but never relay error bodies or redirects.
 async fn document(State(state): State<Shared>, Json(query): Json<Document>) -> Response {
-    let Backend::Local(catalog) = &state.backend else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let Some(request) = catalog.document(&query) else {
+    relay(state.catalog.document(&query), None).await
+}
+
+async fn subscriptions(State(state): State<Shared>, Json(query): Json<Query>) -> Response {
+    relay(state.catalog.subscription(&query), Some(&query)).await
+}
+
+async fn relay(request: Option<RequestBuilder>, lookup: Option<&Query>) -> Response {
+    let Some(request) = request else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Ok(mut upstream) = request.send().await else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     if !upstream.status().is_success() {
+        if upstream.status() == StatusCode::MOVED_PERMANENTLY
+            && let Some(query) = lookup
+            && let Some(id) = upstream
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|value| query.lookup_id(value))
+        {
+            return Json(json!({"id": id})).into_response();
+        }
         if upstream.status().is_redirection() {
             return StatusCode::UNPROCESSABLE_ENTITY.into_response();
         }
@@ -90,18 +112,19 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
         return Err("请设置 MYMEDIA_METADATA_TOKEN");
     }
     let state = Arc::new(Service {
-        backend: Backend::Local(Box::new(catalog)),
+        catalog,
         authorization: format!("Bearer {token}"),
         permits: Semaphore::new(8),
     });
     Ok(Router::new()
+        .route("/v1/subscriptions", post(subscriptions))
         .route("/v1/search/document", post(document))
         .route("/v1/work/document", post(document))
         .route(
             "/v1/search",
             post(
                 |State(s): State<Shared>, Json(q): Json<Search>| async move {
-                    s.backend.search(q).await.map(Json).map_err(problem)
+                    s.catalog.search(q).await.map(Json).map_err(problem)
                 },
             ),
         )
@@ -109,7 +132,7 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
             "/v1/details",
             post(
                 |State(s): State<Shared>, Json(q): Json<Details>| async move {
-                    s.backend.details(q).await.map(Json).map_err(problem)
+                    s.catalog.details(q).await.map(Json).map_err(problem)
                 },
             ),
         )
@@ -117,7 +140,11 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
             "/v1/validate",
             post(
                 |State(s): State<Shared>, Json(q): Json<Validate>| async move {
-                    s.backend.validate(q).await.map(Json).map_err(problem)
+                    s.catalog
+                        .validate(q.provider)
+                        .await
+                        .map(Json)
+                        .map_err(problem)
                 },
             ),
         )

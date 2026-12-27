@@ -162,6 +162,7 @@ fn candidate(subject: &Value) -> Option<Candidate> {
         .map(str::to_owned)
         .collect();
     Some(Candidate {
+        original_title: text(&subject["name"]).map(str::to_owned),
         provider: MediaProvider::Bangumi,
         id: id.to_string(),
         title: title.to_owned(),

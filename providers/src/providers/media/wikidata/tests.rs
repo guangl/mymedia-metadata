@@ -1,5 +1,8 @@
 // Adapted for MyMedia from guangl/collect-metadata 4552833 (Apache-2.0).
-use super::{bangumi_id, entity, entity_from_response, entity_response, languages, matches_kind};
+use super::{
+    bangumi_id, date, entity, entity_from_response, entity_response, known_language, languages,
+    matches_kind, runtime, title, tmdb_id,
+};
 use crate::providers::{
     Failure,
     media::{EntityCache, MediaKind},
@@ -7,6 +10,7 @@ use crate::providers::{
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[test]
 fn recognizes_animated_shorts_and_open_films_only_as_movies() {
@@ -113,4 +117,58 @@ fn preserves_multiple_original_languages_and_ignores_deprecated_statements() {
         language("Q1860","normal"), language("Q9186","normal"), language("Q9176","deprecated")
     ]}});
     assert_eq!(languages(&entity, &Value::Null), ["en", "yue"]);
+}
+
+#[test]
+fn validates_precision_identity_languages_and_duration_units() {
+    for entry in [
+        Value::Null,
+        json!({"missing":""}),
+        json!({"id":"Q1","claims":[]}),
+    ] {
+        assert!(entity_from_response(json!({"entities":{"Q1":entry}}), "Q1").is_err());
+    }
+    for (precision, result) in [(10, Some("2025-02")), (9, Some("2025")), (8, None)] {
+        assert_eq!(
+            date(&json!({"time":"+2025-02-03","precision":precision})),
+            result
+        );
+    }
+    for (unit, expected) in [
+        ("Q7727", Some(2.0)),
+        ("Q25235", Some(120.0)),
+        ("Q11574", Some(2.0 / 60.0)),
+        ("Q0", None),
+    ] {
+        assert_eq!(runtime(&json!({"unit":unit,"amount":"+2"})), expected);
+    }
+    let claim = |value: Value| json!([{"mainsnak":{"datavalue":{"value":value}}}]);
+    let work = json!({"claims":{"P1476":claim(json!({"text":"Orbit"})),"P4947":claim(json!("21")),"P364":claim(json!({"id":"Q1"}))}});
+    assert_eq!(title(&work), Some("Orbit"));
+    assert_eq!(tmdb_id(&work, MediaKind::Movie), Some(21));
+    assert_eq!(tmdb_id(&work, MediaKind::Av), None);
+    for code in ["FR", "aa1", "a", "abcd", "abc"] {
+        let related = json!({"Q1":{"claims":{"P220":claim(json!(code))}}});
+        assert_eq!(languages(&work, &related).is_empty(), code != "abc");
+    }
+    for (id, code) in "Q188 Q150 Q1321 Q652 Q7737 Q5146 Q5287 Q9176 Q9192 Q9186 Q7850 Q21686005"
+        .split_whitespace()
+        .zip("de fr es it ru pt ja ko cmn yue zh zxx".split_whitespace())
+    {
+        assert_eq!(known_language(id), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn retains_slow_primary_when_alternate_fails_or_never_finishes() {
+    let primary = || async {
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        Ok(json!("primary"))
+    };
+    let (failed, pending) = tokio::join!(
+        entity_response(primary(), async { Err(Failure::NotFound) }),
+        entity_response(primary(), std::future::pending())
+    );
+    assert_eq!(failed.ok(), Some(json!("primary")));
+    assert_eq!(pending.ok(), Some(json!("primary")));
 }
