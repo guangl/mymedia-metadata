@@ -1,16 +1,29 @@
-use crate::Catalog;
 use crate::api::{Backend, Details, Endpoint, Search, Validate};
 use crate::collect::{Source, encode, make_lookup};
+use crate::diagnostics;
 use crate::document::{Document, Operation};
 use crate::providers::media::{MediaKind, MediaProvider};
 use crate::providers::tmdb_auth;
 use crate::subscriptions::Query;
+use crate::{Catalog, work_key};
 use axum::response::IntoResponse;
 use axum::{Json, Router, http::StatusCode, routing::post};
-use reqwest::{Client, header::AUTHORIZATION};
+use log::{Level, LevelFilter, Log, Metadata, Record};
+use reqwest::{
+    Client,
+    header::{AUTHORIZATION, HeaderValue},
+};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, env};
-use tokio::net::TcpListener;
+use std::{
+    collections::BTreeMap,
+    env,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 #[test]
 fn preserves_first_provider_for_each_field_and_retains_all_sources() {
@@ -585,4 +598,146 @@ fn subscription_routes_bind_parameters_and_reject_invalid_identifiers() {
         let req = build(body).unwrap();
         assert!(req.url().as_str().contains(part), "{}", req.url());
     }
+}
+
+#[test]
+fn malformed_roots_and_credentials_never_produce_authenticated_requests() {
+    let mut catalog = Catalog::new("", "").unwrap();
+    let mut doc = Document {
+        provider: MediaProvider::Tmdb,
+        language: "en".into(),
+        movie: false,
+        operation: Operation::Candidates {
+            title: "Orbit".into(),
+            year: String::new(),
+            anime: false,
+        },
+    };
+    assert!(catalog.document(&doc).is_none());
+    doc.provider = MediaProvider::Bangumi;
+    catalog.bangumi.authorization = Some(HeaderValue::from_bytes(b"\xff").unwrap());
+    let request = catalog.document(&doc).unwrap().build().unwrap();
+    assert!(!request.headers().contains_key(AUTHORIZATION));
+    assert!(work_key(MediaKind::Series, MediaProvider::Bangumi, "4294967296").is_err());
+    doc.provider = MediaProvider::Tvmaze;
+    assert!(doc.request(&Client::new(), "bad url", "").is_none());
+    let maze = Query::MazeShows {
+        query: "Orbit".into(),
+    };
+    let bangumi = Query::BangumiSearch {
+        query: "Orbit".into(),
+    };
+    assert!(catalog.subscription_at(&maze, "bad url").is_none());
+    for base in ["bad url", "mailto:opaque"] {
+        assert!(catalog.subscription_at(&bangumi, base).is_none());
+    }
+}
+
+#[tokio::test]
+async fn both_backends_reject_invalid_languages_before_lookup() {
+    for backend in [
+        Backend::Local(Box::new(Catalog::new("", "").unwrap())),
+        Backend::Remote(Endpoint::new("http://127.0.0.1:1", "token").unwrap()),
+    ] {
+        let search = backend
+            .search(Search {
+                kind: MediaKind::Movie,
+                query: "Orbit".into(),
+                language: "bad?".into(),
+                provider: None,
+            })
+            .await;
+        assert!(search.err().unwrap().contains("语言"));
+        let detail = backend
+            .details(Details {
+                kind: MediaKind::Movie,
+                provider: MediaProvider::Tmdb,
+                id: "8".into(),
+                language: "bad?".into(),
+            })
+            .await;
+        assert!(detail.err().unwrap().contains("语言"));
+    }
+}
+
+#[tokio::test]
+async fn remote_rejects_truncated_and_disconnected_search_responses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let remote = Backend::Remote(Endpoint::new(&address, "token").unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![];
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+        }
+        let length = std::str::from_utf8(&request)
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length: ")?
+                    .parse::<usize>()
+                    .ok()
+            })
+            .unwrap();
+        stream.read_exact(&mut vec![0; length]).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let search = || {
+        remote.search(Search {
+            kind: MediaKind::Series,
+            provider: None,
+            query: "Orbit".into(),
+            language: "en".into(),
+        })
+    };
+    assert!(search().await.err().unwrap().contains("响应无效"));
+    server.await.unwrap();
+    assert!(search().await.err().unwrap().contains("无法连接"));
+}
+
+// A host using only the log facade must still receive provider diagnostics.
+// Run in a fresh process because both the logger and tracing dispatch are global.
+#[test]
+fn embedded_warning_reaches_log_without_a_tracing_subscriber() {
+    const CHILD: &str = "MYMEDIA_TEST_LOG_HOST";
+    if env::var_os(CHILD).is_none() {
+        let test = "tests::embedded_warning_reaches_log_without_a_tracing_subscriber";
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+
+    struct HostLog(AtomicBool);
+    impl Log for HostLog {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.level() == Level::Warn && metadata.target().ends_with("::diagnostics")
+        }
+        fn log(&self, record: &Record<'_>) {
+            let message = record.args().to_string();
+            if self.enabled(record.metadata())
+                && message.contains("元数据请求失败")
+                && message.contains("source_request_failed")
+                && message.contains("TVmaze")
+            {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        fn flush(&self) {}
+    }
+    static LOGGER: HostLog = HostLog(AtomicBool::new(false));
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(LevelFilter::Warn);
+    diagnostics::warn("source_request_failed", json!({"provider":"TVmaze"}));
+    assert!(LOGGER.0.load(Ordering::Relaxed));
 }

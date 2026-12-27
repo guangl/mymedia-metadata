@@ -1,6 +1,6 @@
 use super::{
     EntityCache, MediaKind, MediaProvider, Tmdb, bangumi::Bangumi, collect, parse_json, search,
-    search_within,
+    search_within, year,
 };
 use axum::{Router, http::StatusCode};
 use reqwest::{Client, Proxy};
@@ -147,4 +147,10 @@ async fn invalid_ids_and_unsupported_types_never_issue_requests() {
 async fn rejects_malformed_json_and_limits_search_time() {
     assert!(parse_json("{").is_err());
     assert!(search_within::<()>(std::future::pending()).await.is_err());
+}
+
+#[test]
+fn year_requires_four_leading_digits() {
+    assert_eq!(year("1"), None);
+    assert_eq!(year("2024-01-01"), Some(2024));
 }

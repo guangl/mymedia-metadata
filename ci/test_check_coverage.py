@@ -24,6 +24,8 @@ class CoverageChecks(unittest.TestCase):
         self.unit = {
             "filename": str(path),
             "summary": {
+                "regions": {"covered": 4, "count": 4},
+                "instantiations": {"covered": 2, "count": 2},
                 "lines": {"covered": 2, "count": 2},
                 "functions": {"covered": 1, "count": 1},
                 "branches": {"covered": 2, "count": 2},
@@ -37,7 +39,7 @@ class CoverageChecks(unittest.TestCase):
 
     @patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
     def test_raw_miss_fails_even_when_source_positions_pass(self):
-        for key in ("lines", "branches", "functions"):
+        for key in ("lines", "branches", "functions", "regions", "instantiations"):
             unit = deepcopy(self.unit)
             unit["summary"][key]["covered"] -= 1
             report = {"totals": unit["summary"], "files": [unit]}
@@ -45,6 +47,27 @@ class CoverageChecks(unittest.TestCase):
                 if key != "functions":
                     verify(measure(self.root, report, self.lcov))
                 with self.assertRaisesRegex(ValueError, "覆盖率不足"):
+                    verify(raw_metrics(report), "LLVM 原始")
+
+    @patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
+    def test_reject_missing_empty_or_rounded_raw_metrics(self):
+        for key in ("regions", "instantiations"):
+            for summary in (
+                None,
+                {"covered": 0, "count": 0},
+                {"covered": 99999, "count": 100000, "percent": 100},
+            ):
+                unit = deepcopy(self.unit)
+                if summary is None:
+                    del unit["summary"][key]
+                else:
+                    unit["summary"][key] = summary
+                report = {"totals": unit["summary"], "files": [unit]}
+                with (
+                    self.subTest(key=key, summary=summary),
+                    redirect_stdout(io.StringIO()),
+                    self.assertRaises(ValueError),
+                ):
                     verify(raw_metrics(report), "LLVM 原始")
 
     def test_reject_inconsistent_llvm_totals(self):

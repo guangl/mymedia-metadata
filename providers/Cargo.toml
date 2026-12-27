@@ -14,6 +14,11 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
 
+[features]
+service-tests = []
+
 [dev-dependencies]
+log = "0.4.35"
+tracing-subscriber.workspace = true
 axum.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "test-util", "signal", "io-util"] }

@@ -237,9 +237,9 @@ fn entity_from_response(mut data: Value, id: &str) -> Result<Value, Failure> {
 
 async fn entity_response(
     primary: impl Future<Output = Result<Value, Failure>>,
-    alternate: impl Future<Output = Result<Value, Failure>>,
+    alternate: impl Future<Output = Result<Value, Failure>> + Send,
 ) -> Result<Value, Failure> {
-    tokio::pin!(primary);
+    tokio::pin!(primary, alternate);
     // Special:EntityData and the Action API expose the same entity format.
     // Give the cacheable endpoint a head start before querying the other endpoint.
     if let Ok(result) = tokio::time::timeout(Duration::from_millis(1500), &mut primary).await {
@@ -247,7 +247,6 @@ async fn entity_response(
             .await
             .map(|(entity, _)| entity);
     }
-    tokio::pin!(alternate);
     tokio::select! {
         result = &mut primary => with_fallback(result, alternate).await.map(|(entity, _)| entity),
         result = &mut alternate => match result {
@@ -522,7 +521,8 @@ fn quantity(value: &Value) -> Option<f64> {
 
 fn runtime(value: &Value) -> Option<f64> {
     let amount = quantity(value)?;
-    match value["unit"].as_str()?.rsplit('/').next()? {
+    let unit = value["unit"].as_str()?;
+    match unit.rsplit_once('/').map_or(unit, |(_, name)| name) {
         "Q7727" => Some(amount),
         "Q11574" => Some(amount / 60.0),
         "Q25235" => Some(amount * 60.0),
@@ -533,7 +533,10 @@ fn runtime(value: &Value) -> Option<f64> {
 fn cover(entity: &Value, width: &str) -> Option<String> {
     let name = first_string(entity, "P18")?;
     let mut url = Url::parse("https://commons.wikimedia.org/wiki/Special:FilePath/").unwrap();
-    url.path_segments_mut().ok()?.pop_if_empty().push(name);
+    url.path_segments_mut()
+        .expect("static Commons HTTPS URL")
+        .pop_if_empty()
+        .push(name);
     url.query_pairs_mut().append_pair("width", width);
     Some(url.into())
 }

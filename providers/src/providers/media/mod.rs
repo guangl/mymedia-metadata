@@ -1,6 +1,7 @@
 // Adapted for MyMedia from guangl/collect-metadata 4552833 (Apache-2.0).
 use std::{
     collections::VecDeque,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -303,7 +304,11 @@ pub(crate) async fn search(
 async fn search_within<T>(query: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
     tokio::time::timeout(Duration::from_secs(9), query)
         .await
-        .unwrap_or_else(|_| Err(Failure::Unavailable("搜索超时，可稍后重试。".into())))
+        .map_err(search_timeout)?
+}
+
+fn search_timeout(_: tokio::time::error::Elapsed) -> Failure {
+    Failure::Unavailable("搜索超时，可稍后重试。".into())
 }
 
 pub(crate) async fn collect(
@@ -425,7 +430,7 @@ fn parse_json(body: &str) -> Result<Value, Failure> {
 // endpoint. Authentication, rate limits and identity errors are final.
 async fn with_fallback(
     primary: Result<Value, Failure>,
-    alternate: impl Future<Output = Result<Value, Failure>>,
+    alternate: Pin<&mut (dyn Future<Output = Result<Value, Failure>> + Send + '_)>,
 ) -> Result<(Value, bool), Failure> {
     match primary {
         Err(error @ Failure::Transient(_)) => {

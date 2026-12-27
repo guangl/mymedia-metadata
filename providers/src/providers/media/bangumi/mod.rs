@@ -54,13 +54,13 @@ impl Default for Bangumi {
 impl Bangumi {
     pub(crate) fn authenticated(token: &str) -> Option<Self> {
         let token = token.trim();
-        if token.is_empty()
-            || token.len() > 8192
-            || !token.bytes().all(|byte| byte.is_ascii_graphic())
-        {
+        if token.is_empty() || token.len() > 8192 {
             return None;
         }
         let mut value = header::HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+        if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return None;
+        }
         value.set_sensitive(true);
         Some(Self {
             authorization: Some(value),
@@ -93,7 +93,7 @@ impl Bangumi {
         body: Option<&Value>,
     ) -> Result<Value, Failure> {
         let url = self.api_root.join(path).expect("static Bangumi API path");
-        let text = request_text(&url, |url| {
+        let text = request_text(&url, &|url| {
             let mut request = match body {
                 Some(body) => client.post(url).json(body),
                 None => client.get(url),

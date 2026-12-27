@@ -1,7 +1,7 @@
 use super::{Failure, download_text, request_text};
 use axum::{
     Router,
-    http::{HeaderMap, Response, StatusCode, Uri},
+    http::{HeaderMap, HeaderValue, Response, StatusCode, Uri},
     response::IntoResponse,
 };
 use reqwest::{Client, Url, redirect::Policy};
@@ -18,18 +18,18 @@ async fn handles_timeouts_request_errors_and_uncacheable_streams() {
         .unwrap();
     for host in ["r18.dev", "www.javdatabase.com", "javdb.com", "s1s1s1.com"] {
         let url = Url::parse(&format!("https://{host}/test")).unwrap();
-        let result = download_text(&url, |_| client.get(&local)).await;
+        let result = download_text(&url, &|_| client.get(&local)).await;
         assert!(matches!(result, Err(Failure::Transient(message)) if message.contains("超时")));
     }
     let app = Router::new().fallback(|| async { "{}" });
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let url = Url::parse("https://api.bgm.tv/v0/search/subjects").unwrap();
     assert!(
-        request_text(&url, |_| client.get("not a URL"))
+        request_text(&url, &|_| client.get("not a URL"))
             .await
             .is_err()
     );
-    let result = request_text(&url, |_| {
+    let result = request_text(&url, &|_| {
         let response = reqwest::Response::from(Response::new("example"));
         client.post(&local).body(response)
     })
@@ -54,6 +54,11 @@ async fn request_policy_handles_streams_statuses_and_redirects() {
             "/404" => StatusCode::NOT_FOUND.into_response(),
             "/500" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             "/retry" => (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "20")]).into_response(),
+            "/invalid-location" => (
+                StatusCode::FOUND,
+                [("location", HeaderValue::from_bytes(b"\xff").unwrap())],
+            )
+                .into_response(),
             "/loop" => (StatusCode::FOUND, [("location", "/loop")]).into_response(),
             "/unsafe" => {
                 (StatusCode::FOUND, [("location", "https://other.invalid/")]).into_response()
@@ -76,7 +81,7 @@ async fn request_policy_handles_streams_statuses_and_redirects() {
         let client = &client;
         let base = &base;
         async move {
-            request_text(&url, |target| {
+            request_text(&url, &|target| {
                 let key = target.path().rsplit('/').next().unwrap();
                 let local = format!("{base}/{key}");
                 match key {
@@ -137,6 +142,7 @@ async fn request_policy_handles_streams_statuses_and_redirects() {
         ("429", "频率"),
         ("retry", "503"),
         ("loop", "重定向"),
+        ("invalid-location", "格式"),
         ("unsafe", "格式"),
         ("large", "大小"),
         ("utf8", "UTF-8"),

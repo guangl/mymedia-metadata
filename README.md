@@ -63,6 +63,10 @@ curl -fsS http://127.0.0.1:8789/v1/details \
 
 使用 `cargo test --locked --workspace` 运行 Rust 单元测试。独立镜像在本仓库根目录用 `docker build -t mymedia-metadata:local .` 构建。HTTP 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
 
-安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，运行 `bash ci/coverage.sh`。验收同时检查 `src/` 和 `providers/src/`。LLVM JSON 原始汇总中的行、函数和分支必须分别达到 100%，逐项核对 `covered == count` 和各文件计数。另用 LCOV 的 DA 记录按文件、行号计数，分支按 LLVM JSON 的源文件和起止行列合并各二进制命中数，分别要求真假两侧命中。函数采用 LLVM 文件汇总。登记场景见 [ci/scenarios.json](ci/scenarios.json)，需有对应的成功测试。零分母、遗漏文件、未命中或场景缺失均会导致验收失败。
+安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，在服务根目录运行 `bash ci/coverage.sh`。独立仓库和片屿 CI 都调用这个脚本。
 
-HTTP 联测会用同一组本地模拟来源分别验证内嵌查询库和独立服务。两者使用独立进程，避免影响其他测试的来源地址和凭据。LLVM 原始汇总和源码位置统计均须通过。原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。
+[验收脚本](ci/check_coverage.py) 核对 `src/` 和 `providers/src/` 下的全部生产源码。LLVM JSON 的行、函数、分支、代码区域（`regions`）和实例（`instantiations`）原始覆盖率必须分别达到 100%。每项都要求原始汇总与逐文件计数之和一致、分母大于零、`covered == count`。百分比显示值不参与判定。
+
+脚本还用 LCOV 的 DA 记录核对源码行，按 LLVM JSON 的文件和起止行列汇总分支的真假结果，并核对函数覆盖率。[登记场景](ci/scenarios.json) 必须全部有成功记录。任一项缺失或未命中都会使验收失败。原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。
+
+覆盖率构建用 `service-tests` 将实际服务入口和 HTTP 路由编入查询库的测试程序。同一份插桩代码分别在单元测试和 HTTP 子进程中运行，避免重复编译的查询库产生多份实例计数。常规构建不启用这个测试入口。脚本还单独构建稳定版 Rust 调试二进制，使用相同的本地模拟来源执行 [HTTP 契约测试](tests/contract.py)。两次契约测试都必须通过。

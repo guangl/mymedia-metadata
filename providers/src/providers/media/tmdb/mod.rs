@@ -13,6 +13,7 @@ use crate::{
 };
 use reqwest::{Client, Url};
 use serde_json::Value;
+use std::pin::pin;
 
 const NAME: &str = "TMDB";
 const COMMON: &str = "alternative_titles,external_ids,images,keywords,recommendations,similar,translations,videos,watch/providers";
@@ -62,7 +63,7 @@ impl Tmdb {
             .acquire()
             .await
             .expect("TMDB semaphore is open");
-        let body = request_text(endpoint, |url| {
+        let body = request_text(endpoint, &|url| {
             tmdb_auth(
                 client.get(url).header(ACCEPT, "application/json"),
                 &self.credential,
@@ -155,17 +156,20 @@ impl Tmdb {
                     language.split('-').next().unwrap_or(language)
                 ),
             );
-        let (mut data, reduced) =
-            match with_fallback(self.get(client, &details).await, self.get(client, &basic)).await {
-                Ok((data, reduced))
-                    if data["id"].as_u64() == Some(u64::from(id))
-                        && title(kind, &data).is_some() =>
-                {
-                    (data, reduced)
-                }
-                Ok(_) => return Source::failure(NAME, &page, Failure::format_changed()),
-                Err(error) => return Source::failure(NAME, &page, error),
-            };
+        let (mut data, reduced) = match with_fallback(
+            self.get(client, &details).await,
+            pin!(self.get(client, &basic)),
+        )
+        .await
+        {
+            Ok((data, reduced))
+                if data["id"].as_u64() == Some(u64::from(id)) && title(kind, &data).is_some() =>
+            {
+                (data, reduced)
+            }
+            Ok(_) => return Source::failure(NAME, &page, Failure::format_changed()),
+            Err(error) => return Source::failure(NAME, &page, error),
+        };
 
         if !reduced
             && include_episodes
@@ -452,9 +456,10 @@ fn fields(kind: MediaKind, id: u32, data: &Value, language: &str) -> Fields {
         .filter_map(|entry| entry["data"]["overview"].as_str())
         .find(|value| !value.trim().is_empty())
         .or_else(|| {
-            (language.split('-').next()? == data["original_language"].as_str()?)
-                .then(|| data["overview"].as_str())
-                .flatten()
+            (language.split('-').next().unwrap_or(language)
+                == data["original_language"].as_str()?)
+            .then(|| data["overview"].as_str())
+            .flatten()
         });
     let region = language
         .rsplit_once('-')

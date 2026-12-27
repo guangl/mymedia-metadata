@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 METRICS = {"lines": "行", "functions": "函数", "branches": "分支"}
+RAW_METRICS = {**METRICS, "regions": "代码区域", "instantiations": "泛型实例"}
 
 
 def source_lines(lcov):
@@ -111,7 +112,11 @@ def scenarios(root, log):
 def raw_metrics(report):
     """Keep LLVM's own denominators, even when merging spans would pass."""
     metrics = {}
-    for key in METRICS:
+    for key in RAW_METRICS:
+        if key not in report["totals"] or any(
+            key not in unit["summary"] for unit in report["files"]
+        ):
+            raise ValueError(f"LLVM 原始报告缺少 {key}")
         total = report["totals"][key]
         hit, count = total["covered"], total["count"]
         files = [unit["summary"][key] for unit in report["files"]]
@@ -132,7 +137,7 @@ def verify(metrics, prefix=""):
         complete = count > 0 and hit == count
         # Never use rounded percentages for the gate or label a partial result as 100%.
         label = "100%" if complete else "未达 100%"
-        line = f"{prefix}{METRICS.get(name, '场景')}覆盖率 {hit}/{count}（{label}）"
+        line = f"{prefix}{RAW_METRICS.get(name, '场景')}覆盖率 {hit}/{count}（{label}）"
         print(line)
         if summary := os.getenv("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a") as output:

@@ -43,13 +43,16 @@ impl Failure {
 }
 
 pub async fn request(client: &Client, url: &Url, accept: &str) -> Result<String, Failure> {
-    request_text(url, |current| {
+    request_text(url, &|current| {
         client.get(current).header(header::ACCEPT, accept)
     })
     .await
 }
 
-async fn request_text(url: &Url, build: impl Fn(Url) -> RequestBuilder) -> Result<String, Failure> {
+async fn request_text(
+    url: &Url,
+    build: &(dyn Fn(Url) -> RequestBuilder + Sync),
+) -> Result<String, Failure> {
     // Compare the actual authenticated request, including search bodies. Keep
     // private lookups and non-JSON providers outside this shared cache.
     if matches!(
@@ -91,7 +94,7 @@ async fn request_text(url: &Url, build: impl Fn(Url) -> RequestBuilder) -> Resul
 
 async fn download_text(
     url: &Url,
-    build: impl Fn(Url) -> RequestBuilder,
+    build: &(dyn Fn(Url) -> RequestBuilder + Sync),
 ) -> Result<String, Failure> {
     let provider = match url.host_str() {
         Some("api.bgm.tv") => "Bangumi",

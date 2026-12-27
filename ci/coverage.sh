@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+target="${CARGO_TARGET_DIR:-$PWD/target}"
+standalone="$target/standalone"
+if [[ ${1:-all} == all || ${1:-all} == build ]]; then
+  cargo build --locked --bin mymedia-metadata --target-dir "$standalone"
+fi
+
 # Keep the coverage compiler and tooling separate from the stable image build.
 toolchain=nightly-2026-12-20
 if ! rustc_path=$(rustup which --toolchain "$toolchain" rustc); then
@@ -11,47 +17,32 @@ export RUSTC="$rustc_path"
 export RUSTDOC="$(rustup which --toolchain "$toolchain" rustdoc)"
 export PATH="$(dirname "$RUSTC"):$PATH"
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export CARGO_TARGET_DIR="$target/instrumented"
 mkdir -p coverage
 variables=$(cargo llvm-cov show-env --branch --sh)
 eval "$variables"
 
 build_tests() {
   rm -f coverage/{llvm.json,llvm.lcov,tests.log,targets.jsonl}
-  cargo llvm-cov clean --workspace
-  cargo build --locked --bin mymedia-metadata
-  cargo test --locked --workspace --no-run --message-format=json-render-diagnostics > coverage/targets.jsonl
+  if [[ -d "$CARGO_TARGET_DIR" ]]; then
+    cargo llvm-cov clean --workspace
+  fi
+  # Compile the library once. The test executable includes the actual server
+  # entry point and runs it in a child process for the HTTP contract suite.
+  cargo test --locked -p metadata-providers --lib --features service-tests --no-run --message-format=json-render-diagnostics > coverage/targets.jsonl
 }
 
 run_tests() {
-  # Cargo builds the unit and HTTP executables once. They can then run concurrently
-  # on this runner, including HTTP child processes with their own LLVM profiles.
-  # The contract runner sets its own loopback override for child processes.
-  unset MYMEDIA_FIXTURE_PORT
-  local exe i failed=0
-  local -a pids=() logs=()
-  while IFS= read -r exe; do
-    i=${#pids[@]}
-    logs[$i]="coverage/suite-$i.log"
-    "$exe" --show-output > "${logs[$i]}" 2>&1 &
-    pids[$i]=$!
-  done < <(jq -rs '[.[] | select(.reason=="compiler-artifact" and .profile.test and .executable) | .executable] | unique[]' coverage/targets.jsonl)
-  if [[ ${#pids[@]} -eq 0 ]]; then
-    echo '没有发现编译后的测试程序。请先运行 bash ci/coverage.sh build。' >&2
-    return 1
-  fi
-  for i in "${!pids[@]}"; do
-    wait "${pids[$i]}" || failed=1
-  done
-  cat "${logs[@]}" | tee coverage/tests.log
+  unset MYMEDIA_FIXTURE_PORT MYMEDIA_TEST_SERVE MYMEDIA_TEST_LOG_HOST
   local providers
   providers=$(jq -ers '
     [.[] | select(.reason == "compiler-artifact" and .profile.test
       and .target.name == "metadata_providers" and .executable) | .executable]
     | unique | if length == 1 then .[0] else error("expected provider test executable") end
   ' coverage/targets.jsonl)
-  PYTHONOPTIMIZE=0 python3 tests/contract.py "$CARGO_TARGET_DIR/debug/mymedia-metadata" "$providers" | tee -a coverage/tests.log
-  return "$failed"
+  "$providers" --show-output | tee coverage/tests.log
+  PYTHONOPTIMIZE=0 python3 tests/contract.py "$standalone/debug/mymedia-metadata"
+  PYTHONOPTIMIZE=0 python3 tests/contract.py --harness "$providers" | tee -a coverage/tests.log
 }
 
 report() {

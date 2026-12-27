@@ -1,6 +1,7 @@
 use super::{
     bind_address,
     http::{router, with_deadline},
+    main, run,
 };
 use metadata_providers::{
     Catalog,
@@ -9,7 +10,10 @@ use metadata_providers::{
 };
 use reqwest::Client;
 use serde_json::json;
+use std::{env, process::Command, thread};
 use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal as unix_signal};
 
 #[tokio::test]
 async fn authenticates_before_parsing_and_rejects_private_queries() {
@@ -97,4 +101,70 @@ async fn deadline_is_bounded_and_default_bind_is_local() {
     let timeout = with_deadline(std::future::pending()).await;
     assert_eq!(timeout.status(), 504);
     assert_eq!(timeout.headers()["cache-control"], "no-store");
+}
+
+#[test]
+fn service_process() {
+    // Exercise the entry point only in a subprocess, without modifying the
+    // environment or signal handlers of concurrent unit tests.
+    if env::var_os("MYMEDIA_TEST_SERVE").is_some() {
+        main().unwrap();
+    } else {
+        let result = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap(), "--nocapture"])
+            .env("MYMEDIA_TEST_SERVE", "1")
+            .env("MYMEDIA_BIND", "invalid")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("AddrParseError"));
+    }
+}
+
+#[tokio::test]
+async fn startup_propagates_configuration_and_listener_failures() {
+    let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = busy.local_addr().unwrap().to_string();
+    let invalid_client = Client::builder()
+        .user_agent("invalid\nheader")
+        .build()
+        .map(|client| Catalog::with_client(client, "", ""));
+    for (bind, token, catalog, expected) in [
+        ("invalid", "valid", Catalog::new("", ""), "address"),
+        (&address, "valid", invalid_client, "client"),
+        (&address, "", Catalog::new("", ""), "token"),
+        (&address, "valid", Catalog::new("", ""), "listener"),
+    ] {
+        let error = run(
+            Some(bind.into()),
+            token.into(),
+            catalog,
+            #[cfg(unix)]
+            unix_signal(SignalKind::terminate()),
+        )
+        .await
+        .unwrap_err();
+        match expected {
+            "address" => assert!(error.is::<std::net::AddrParseError>()),
+            "client" => assert!(error.is::<reqwest::Error>()),
+            "token" => assert!(error.to_string().contains("TOKEN")),
+            _ => assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::AddrInUse
+            ),
+        }
+    }
+    #[cfg(unix)]
+    assert_eq!(
+        run(
+            Some(address),
+            "valid".into(),
+            Catalog::new("", ""),
+            Err(std::io::Error::other("signal unavailable"))
+        )
+        .await
+        .unwrap_err()
+        .to_string(),
+        "signal unavailable"
+    );
 }

@@ -6,12 +6,20 @@ use crate::providers::media::{
 use reqwest::Client;
 use std::time::Duration;
 
+// The service contract and provider unit tests can run in one test executable.
+// Only the test build links the HTTP entry point into the provider harness.
+#[cfg(all(test, feature = "service-tests"))]
+extern crate self as metadata_providers;
+
 pub mod api;
 pub mod collect;
 pub mod diagnostics;
 pub mod document;
 pub mod providers;
 pub mod reuse;
+#[cfg(all(test, feature = "service-tests"))]
+#[path = "../../src/main.rs"]
+mod service;
 pub mod subscriptions;
 #[cfg(test)]
 mod tests;
@@ -25,13 +33,13 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(tmdb: &str, bangumi: &str) -> reqwest::Result<Self> {
-        let client = Client::builder()
+        Client::builder()
             .user_agent("MyMedia/0.1 (home media library)")
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
-            .build()?;
-        Ok(Self::with_client(client, tmdb, bangumi))
+            .build()
+            .map(|client| Self::with_client(client, tmdb, bangumi))
     }
 
     /// Use the host's redirect-disabled, time-bounded connection pool.

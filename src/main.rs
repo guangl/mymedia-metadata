@@ -16,17 +16,35 @@ fn bind_address(value: Option<String>) -> Result<SocketAddr, std::net::AddrParse
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
-    let address = bind_address(env::var("MYMEDIA_BIND").ok())?;
     let token = env::var("MYMEDIA_METADATA_TOKEN").unwrap_or_default();
     let catalog = Catalog::new(
         &env::var("MYMEDIA_TMDB_API_KEY").unwrap_or_default(),
         &env::var("MYMEDIA_BANGUMI_TOKEN").unwrap_or_default(),
-    )?;
-    let app = http::router(catalog, token)?;
-    let listener = TcpListener::bind(address).await?;
-    eprintln!("元数据服务正在监听 {}", listener.local_addr()?);
+    );
+    run(
+        env::var("MYMEDIA_BIND").ok(),
+        token,
+        catalog,
+        #[cfg(unix)]
+        unix_signal(SignalKind::terminate()),
+    )
+    .await
+}
+
+async fn run(
+    bind: Option<String>,
+    token: String,
+    catalog: reqwest::Result<Catalog>,
+    #[cfg(unix)] termination: std::io::Result<tokio::signal::unix::Signal>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let address = bind_address(bind)?;
+    let app = http::router(catalog?, token)?;
     #[cfg(unix)]
-    let mut terminate = unix_signal(SignalKind::terminate())?;
+    let mut terminate = termination?;
+    let (listener, bound) = TcpListener::bind(address)
+        .await
+        .and_then(|listener| listener.local_addr().map(|bound| (listener, bound)))?;
+    eprintln!("元数据服务正在监听 {bound}");
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             #[cfg(unix)]
@@ -37,6 +55,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(not(unix))]
             let _ = signal::ctrl_c().await;
         })
-        .await?;
-    Ok(())
+        .await
+        .map_err(Into::into)
 }

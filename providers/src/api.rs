@@ -63,8 +63,8 @@ pub struct Endpoint {
     client: Client,
 }
 
-fn unavailable(_: reqwest::Error) -> &'static str {
-    UNAVAILABLE
+fn unavailable(_: reqwest::Error) -> String {
+    UNAVAILABLE.into()
 }
 
 impl Endpoint {
@@ -86,17 +86,17 @@ impl Endpoint {
             .pop_if_empty()
             .push("v1")
             .push("");
-        let client = Client::builder()
+        Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(65))
             .build()
-            .map_err(unavailable)?;
-        Ok(Self {
-            url,
-            token: token.into(),
-            client,
-        })
+            .map_err(unavailable)
+            .map(|client| Self {
+                url,
+                token: token.into(),
+                client,
+            })
     }
 
     pub fn document(&self, query: &crate::document::Document) -> reqwest::RequestBuilder {
@@ -116,7 +116,7 @@ impl Endpoint {
         action: &str,
         query: &impl Serialize,
     ) -> Result<T, String> {
-        let mut response = self
+        let response = self
             .client
             .post(self.url.join(action).expect("static metadata action"))
             .bearer_auth(&self.token)
@@ -124,26 +124,35 @@ impl Endpoint {
             .send()
             .await
             .map_err(unavailable)?;
-        let status = response.status().as_u16();
-        match status {
-            200 | 422 => (),
-            401 | 403 => return Err("元数据服务拒绝访问，请检查令牌".into()),
-            429 => return Err("元数据服务繁忙，请稍后重试".into()),
-            _ => return Err(UNAVAILABLE.into()),
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
-            if bytes.len() + chunk.len() > MAX {
-                return Err(UNAVAILABLE.into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        if status == 422 {
-            let problem: Problem = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
-            return Err(problem.error);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.into())
+        let bytes = read_body(response).await?;
+        serde_json::from_slice(&bytes).map_err(invalid_response)
     }
+}
+
+fn invalid_response(_: serde_json::Error) -> String {
+    UNAVAILABLE.into()
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
+    let status = response.status().as_u16();
+    match status {
+        200 | 422 => (),
+        401 | 403 => return Err("元数据服务拒绝访问，请检查令牌".into()),
+        429 => return Err("元数据服务繁忙，请稍后重试".into()),
+        _ => return Err(UNAVAILABLE.into()),
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+        if bytes.len() + chunk.len() > MAX {
+            return Err(UNAVAILABLE.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if status == 422 {
+        let problem: Problem = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+        return Err(problem.error);
+    }
+    Ok(bytes)
 }
 
 impl Catalog {

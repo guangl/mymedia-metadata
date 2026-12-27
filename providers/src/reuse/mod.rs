@@ -47,13 +47,25 @@ pub async fn recent<E>(
     let mut bucket = BUCKETS[key.as_bytes()[0] as usize % BUCKETS.len()]
         .lock()
         .await;
+    if let Some(cached) = lookup(&mut bucket, key) {
+        return Ok(cached);
+    }
+    let text = fetch.await?;
+    store(&mut bucket, key, &text);
+    Ok(text)
+}
+
+fn lookup(bucket: &mut VecDeque<Entry>, key: blake3::Hash) -> Option<Option<String>> {
     bucket.retain(|entry| {
         entry.saved.elapsed() < Duration::from_secs(if entry.text.is_some() { 180 } else { 60 })
     });
-    if let Some(entry) = bucket.iter().find(|entry| entry.key == key) {
-        return Ok(entry.text.clone());
-    }
-    let text = fetch.await?;
+    bucket
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.text.clone())
+}
+
+fn store(bucket: &mut VecDeque<Entry>, key: blake3::Hash, text: &Option<String>) {
     let size = |v: &Option<String>| v.as_ref().map_or(0, String::len);
     if text.as_ref().is_none_or(|body| {
         body.len() <= 512 * 1024
@@ -61,7 +73,7 @@ pub async fn recent<E>(
                 .is_ok_and(|v| v.is_array() || v.is_object() && !api_error(&v))
     }) {
         while bucket.len() >= 32
-            || bucket.iter().map(|e| size(&e.text)).sum::<usize>() + size(&text) > 512 * 1024
+            || bucket.iter().map(|e| size(&e.text)).sum::<usize>() + size(text) > 512 * 1024
         {
             bucket.pop_front();
         }
@@ -71,7 +83,6 @@ pub async fn recent<E>(
             text: text.clone(),
         });
     }
-    Ok(text)
 }
 
 #[cfg(test)]

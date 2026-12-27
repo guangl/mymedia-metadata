@@ -43,12 +43,16 @@ async fn guard(State(state): State<Shared>, request: Request, next: Next) -> Res
 pub(super) async fn with_deadline(future: impl Future<Output = Response>) -> Response {
     let mut response = timeout(Duration::from_secs(60), future)
         .await
-        .unwrap_or_else(|_| StatusCode::GATEWAY_TIMEOUT.into_response());
+        .unwrap_or_else(deadline_exceeded);
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+fn deadline_exceeded(_: tokio::time::error::Elapsed) -> Response {
+    StatusCode::GATEWAY_TIMEOUT.into_response()
 }
 
 // Keep upstream status and retry vetoes, but never relay error bodies or redirects.

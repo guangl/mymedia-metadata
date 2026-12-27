@@ -1,10 +1,10 @@
 """Exercise a real debug binary against loopback-only upstreams."""
 
+import argparse
 import concurrent.futures
 import json
 import os
 import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
@@ -114,6 +114,10 @@ class Source(BaseHTTPRequestHandler):
                 return self.answer(302, Location="/x")
         if path.startswith("/TMDB/3/search/"):
             term = params["query"]
+            if term == "Malformed":
+                return self.answer(200, {"results": {}})
+            if term == "truncated":
+                return self.answer(200, b"{}", Content_Length="50")
             if term.isdecimal():
                 return self.answer(int(term), b"secret")
             if term == "loop":
@@ -161,6 +165,8 @@ class Source(BaseHTTPRequestHandler):
                 },
             )
         if path == "/TVmaze/search/shows":
+            if params["q"] == "Malformed":
+                return self.answer(200, {})
             return self.answer(
                 200,
                 [
@@ -173,7 +179,8 @@ class Source(BaseHTTPRequestHandler):
                         }
                     }
                     for i in (5, 6)
-                ],
+                ]
+                + [{}, {"show": {"id": 4}}],
             )
         if path == "/TVmaze/shows/5":
             return self.answer(
@@ -191,9 +198,14 @@ class Source(BaseHTTPRequestHandler):
         if path == "/Bangumi/v0/me":
             return self.answer(200, {"id": 1})
         if path == "/Bangumi/v0/search/subjects":
-            return self.answer(
-                200, {"data": [subject(42), subject(41), subject(43), subject(0)]}
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body["keyword"] == "Malformed":
+                return self.answer(200, {"data": {}})
+            hits = [subject(i) for i in (42, 41, 43, 0, 2**32)]
+            hits.extend(
+                [{"type": 2, "platform": "TV"}, {"type": 2, "platform": "TV", "id": 5}]
             )
+            return self.answer(200, {"data": hits})
         if path == "/Bangumi/v0/episodes":
             uid = int(params["subject_id"])
             data = [
@@ -228,7 +240,9 @@ class Source(BaseHTTPRequestHandler):
                 return self.answer(200, [{"actors": [{"name": "Alice"}]}])
             return self.answer(200, subject(int(key)))
         if path == "/Wikidata/w/api.php":
-            if params.get("ids") in ("Q991", "Q101"):
+            if params.get("ids") in ("Q991", "Q17"):
+                return self.answer(503)
+            if params.get("ids") == "Q101":
                 return self.answer(200, {})
             if params.get("ids") == "Q12":
                 return self.answer(
@@ -258,6 +272,10 @@ class Source(BaseHTTPRequestHandler):
                     },
                 )
             term = params["srsearch"]
+            if term.startswith('"Malformed"') or term == "haswbstatement:P5732=46":
+                return self.answer(200, {})
+            if term == "haswbstatement:P5732=47":
+                return self.answer(200, {"query": {"search": [{"title": "Q13"}]}})
             if term.startswith('"Partial"'):
                 return self.answer(
                     200,
@@ -283,7 +301,14 @@ class Source(BaseHTTPRequestHandler):
                 else []
             )
             return self.answer(200, {"query": {"search": hits}})
-        if key in ("Q10.json", "Q11.json", "Q13.json", "Q14.json", "Q15.json"):
+        if key in (
+            "Q10.json",
+            "Q11.json",
+            "Q13.json",
+            "Q14.json",
+            "Q15.json",
+            "Q16.json",
+        ):
             uid = key.split(".")[0]
             data = {
                 "id": uid,
@@ -301,6 +326,8 @@ class Source(BaseHTTPRequestHandler):
                     P1476=claim({"language": "zh-hans", "text": "月"}),
                     P57=claim({"id": "Q101"}),
                 )
+            elif uid == "Q16":
+                del data["labels"]
             elif uid == "Q13":
                 return self.answer(404)
             elif uid == "Q14":
@@ -308,7 +335,7 @@ class Source(BaseHTTPRequestHandler):
             elif uid == "Q15":
                 data["claims"].update(P5732=claim("42"), P4983=claim("7"))
             return self.answer(200, {"entities": {uid: data}})
-        if key == "Q12.json":
+        if key in ("Q12.json", "Q17.json"):
             return self.answer(503)
         if path.endswith("/Q8.json"):
             return self.answer(200, {"entities": {"Q8": entity()}})
@@ -436,6 +463,8 @@ def catalogues():
         options = query(provider)
         rows = call("search", dict(options, query="Orbit"))["candidates"]
         assert rows and rows[0]["id"] == uid, (provider, rows)
+        if provider == "tvmaze":
+            assert [row["id"] for row in rows] == ["5", "6"], rows
         if provider == "bangumi":
             assert [row["id"] for row in rows] == ["42", "41"]
         record = call("details", dict(options, id=uid))["record"]
@@ -485,7 +514,18 @@ def catalogues():
     for title in ("401", "403", "404", "429", "500", "400", "loop", "huge", "invalid"):
         result = call("search", dict(query("tmdb"), query=title))
         assert result["notes"] and not result["candidates"]
-    for term in ("insecure", "external"):
+    for provider in ("tmdb", "tvmaze", "bangumi", "wikidata"):
+        result = call("search", dict(query(provider), query="Malformed"))
+        assert result["notes"] and not result["candidates"], (provider, result)
+    assert not call("search", dict(query("wikidata"), query="Q16"))["candidates"]
+    assert call("search", dict(query("wikidata"), query="Q17"))["notes"]
+    for uid in ("46", "47"):
+        record = call("details", dict(query("bangumi"), id=uid))["record"]
+        source = record["sources"][1]
+        assert record["fields"]["title"] and source["provider"] == "Wikidata"
+        assert source["status"] != "ok" and source["note"], source
+    print("SCENARIO catalogue.malformed")
+    for term in ("insecure", "external", "truncated"):
         assert call("search", dict(query("tmdb"), query=term))["notes"]
     call(
         "work/document",
@@ -537,6 +577,10 @@ def catalogues():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--harness", action="store_true")
+    parser.add_argument("executable")
+    args = parser.parse_args()
     occupied = threading.Barrier(9)
     release = threading.Event()
     with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
@@ -552,13 +596,13 @@ if __name__ == "__main__":
         )
         # Run the same provider library in both configurations. A fresh process
         # keeps fixture routing isolated from concurrent tests and the HTTP server.
-        if len(sys.argv) > 2:
+        if args.harness:
             cases = [
                 "tests::catalogue_routes_keep_credentials_local",
                 "providers::tests::request_policy_handles_streams_statuses_and_redirects",
             ]
             result = subprocess.run(
-                [sys.argv[2], "--exact", *cases, "--format", "pretty"],
+                [args.executable, "--exact", *cases, "--format", "pretty"],
                 check=False,
                 env=env,
                 text=True,
@@ -569,8 +613,17 @@ if __name__ == "__main__":
                 f"test {case} ... ok" in result.stdout for case in cases
             ), (result.stdout, result.stderr)
             print("SCENARIO catalogue.embedded")
+        command = [args.executable]
+        if args.harness:
+            command = [
+                args.executable,
+                "--exact",
+                "service::tests::service_process",
+                "--nocapture",
+            ]
+            env["MYMEDIA_TEST_SERVE"] = "1"
         with subprocess.Popen(
-            [sys.argv[1]], env=env, stderr=subprocess.PIPE, text=True
+            command, env=env, stderr=subprocess.PIPE, text=True
         ) as process:
             try:
                 address = "http://" + process.stderr.readline().strip().split()[-1]

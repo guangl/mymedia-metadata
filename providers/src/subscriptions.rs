@@ -110,8 +110,12 @@ impl Query {
 impl Catalog {
     pub fn subscription(&self, query: &Query) -> Option<RequestBuilder> {
         let provider = query.provider();
-        let base = self.provider_base(provider);
-        let root = base.strip_suffix("/v0").unwrap_or(&base);
+        self.subscription_at(query, &self.provider_base(provider))
+    }
+
+    pub(super) fn subscription_at(&self, query: &Query, base: &str) -> Option<RequestBuilder> {
+        let provider = query.provider();
+        let root = base.strip_suffix("/v0").unwrap_or(base);
         let get = |path: &str| self.client.get(format!("{root}{path}"));
         let wiki = || get("/w/api.php").query(&[("format", "json")]);
         let search = |q: String, limit: &str| {

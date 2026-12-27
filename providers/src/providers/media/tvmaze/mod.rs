@@ -6,6 +6,7 @@ use reqwest::{Client, Url};
 use scraper::Html;
 use serde_json::Value;
 use serde_json::json;
+use std::pin::pin;
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +24,7 @@ pub(crate) fn search_url(base: &str, query: &str) -> Option<Url> {
 }
 
 pub(super) async fn search(client: &Client, query: &str) -> Result<Vec<Candidate>, Failure> {
-    let endpoint = search_url("https://api.tvmaze.com", query).ok_or(Failure::format_changed())?;
+    let endpoint = search_url("https://api.tvmaze.com", query).expect("static TVmaze URL");
     let result = get_json(client, &endpoint).await?;
     let hits = result.as_array().ok_or(Failure::format_changed())?;
     Ok(hits
@@ -31,12 +32,13 @@ pub(super) async fn search(client: &Client, query: &str) -> Result<Vec<Candidate
         .filter_map(|hit| {
             let show = &hit["show"];
             let id = show["id"].as_u64()?;
+            let name = show["name"].as_str()?;
             Some(Candidate {
                 original_title: None,
                 provider: MediaProvider::Tvmaze,
                 id: id.to_string(),
-                title: show["name"].as_str()?.to_owned(),
-                match_titles: vec![show["name"].as_str()?.to_owned()],
+                title: name.to_owned(),
+                match_titles: vec![name.to_owned()],
                 year: show["premiered"].as_str().and_then(year),
                 original_languages: languages(show),
                 cover_url: show["image"]["medium"].as_str().map(str::to_owned),
@@ -57,7 +59,13 @@ pub(super) async fn details(client: &Client, id: u64) -> Source {
     let mut episodes_url = url(&format!("shows/{id}/episodes"));
     episodes_url.query_pairs_mut().append_pair("specials", "1");
     let (details, episodes) = tokio::join!(
-        async { with_fallback(get_json(client, &endpoint).await, get_json(client, &basic)).await },
+        async {
+            with_fallback(
+                get_json(client, &endpoint).await,
+                pin!(get_json(client, &basic)),
+            )
+            .await
+        },
         get_json(client, &episodes_url)
     );
     combine_details(id, details, episodes)

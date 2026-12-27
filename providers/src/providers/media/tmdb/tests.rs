@@ -187,7 +187,7 @@ fn filters_bad_ids_artwork_video_keys_and_empty_ratings() {
             .ends_with("/valid.jpg")
     );
     let data = json!({"id":1,"name":"Orbit","original_language":"en",
-        "videos":{"results":[{"key":""},{"key":"a".repeat(65)},{"key":"123","site":"Vimeo"},{"key":"abc","site":"Vimeo"}]},
+        "videos":{"results":[{"key":"missing-site"},{"key":""},{"key":"a".repeat(65)},{"key":"123","site":"Vimeo"},{"key":"abc","site":"Vimeo"}]},
         "content_ratings":{"results":[{"iso_3166_1":"CN","rating":"PG"}]},"watch/providers":{"results":{"US":{}}},
         "translations":{"translations":[{},{"iso_639_1":"de"},{"iso_639_1":"en","data":{"overview":"Story"}}]},
         "production_countries":[{"name":"China"}],"external_ids":{"tvdb_id":12}});
@@ -292,4 +292,21 @@ async fn handles_partial_seasons_video_fallback_and_provider_errors() {
 #[should_panic(expected = "TMDB only provides movie and series metadata")]
 fn no_private_namespace() {
     namespace(MediaKind::Av);
+}
+
+#[test]
+fn rejects_incomplete_candidates_and_artwork_without_a_valid_path() {
+    assert!(
+        candidate(
+            MediaKind::Movie,
+            &json!({"id":2147483648u64,"title":"Orbit"})
+        )
+        .is_none()
+    );
+    assert!(candidate(MediaKind::Movie, &json!({"id":1})).is_none());
+    let data = json!({"images":{"backdrops":[
+        {}, {"file_path":"/a"}, {"file_path":"/b","width":2000},
+        {"file_path":"relative.jpg","width":1600,"aspect_ratio":1.78}
+    ]}});
+    assert!(artwork(&data, "backdrops", "zh-CN", false, "original").is_none());
 }

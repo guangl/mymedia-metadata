@@ -185,3 +185,16 @@ async fn retains_slow_primary_when_alternate_fails_or_never_finishes() {
     assert_eq!(failed.ok(), Some(json!("primary")));
     assert_eq!(pending.ok(), Some(json!("primary")));
 }
+
+#[test]
+fn missing_time_precision_and_runtime_units_do_not_invent_values() {
+    for value in [
+        json!({}),
+        json!({"time":"2000","precision":9}),
+        json!({"time":"+2000"}),
+    ] {
+        assert_eq!(date(&value), None);
+    }
+    assert_eq!(runtime(&json!({})), None);
+    assert_eq!(runtime(&json!({"amount":"+2"})), None);
+}

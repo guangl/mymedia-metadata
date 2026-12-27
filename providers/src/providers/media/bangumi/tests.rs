@@ -14,10 +14,15 @@ use tokio::net::TcpListener;
 
 #[test]
 fn validates_authentication_images_and_fractional_episode_bounds() {
-    for key in ["bad key", &"a".repeat(8193)] {
+    for key in ["bad key", "bad\nkey", &"a".repeat(8193)] {
         assert!(Bangumi::authenticated(key).is_none());
     }
+    assert!(episode_fields(&json!({"type":0})).is_none());
+    assert!(episode_fields(&json!({"id":1})).is_none());
+    let overflow = episode_fields(&json!({"id":1, "type":0, "duration_seconds":u64::MAX})).unwrap();
+    assert!(overflow["runtime_minutes"].is_null());
     for url in [
+        "bad url",
         "http://lain.bgm.tv/pic/a",
         "https://other/pic/a",
         "https://lain.bgm.tv:8443/pic/a",
