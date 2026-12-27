@@ -1,0 +1,159 @@
+//! Public film and TV lookups. No library paths, database, or translation settings.
+use crate::collect::{LookupResponse, make_lookup};
+use crate::providers::media::{
+    self, MediaKind, MediaProvider, SearchResult, Tmdb, bangumi::Bangumi,
+};
+use reqwest::Client;
+use std::time::Duration;
+
+pub mod api;
+pub mod collect;
+pub mod diagnostics;
+pub mod document;
+pub mod providers;
+pub mod reuse;
+#[cfg(test)]
+mod tests;
+
+pub struct Catalog {
+    client: Client,
+    entities: media::EntityCache,
+    tmdb: Option<Tmdb>,
+    bangumi: Bangumi,
+}
+
+impl Catalog {
+    pub fn new(tmdb: &str, bangumi: &str) -> reqwest::Result<Self> {
+        let client = Client::builder()
+            .user_agent("MyMedia/0.1 (home media library)")
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        Ok(Self::with_client(client, tmdb, bangumi))
+    }
+
+    /// Use the host's redirect-disabled, time-bounded connection pool.
+    pub fn with_client(client: Client, tmdb: &str, bangumi: &str) -> Self {
+        Self {
+            client,
+            entities: Default::default(),
+            tmdb: Tmdb::new(tmdb),
+            bangumi: Bangumi::authenticated(bangumi).unwrap_or_default(),
+        }
+    }
+    pub fn document(&self, q: &document::Document) -> Option<reqwest::RequestBuilder> {
+        let key = match q.provider {
+            MediaProvider::Tmdb => self.tmdb.as_ref()?.credential.as_str(),
+            MediaProvider::Bangumi => self
+                .bangumi
+                .authorization
+                .as_ref()
+                .and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "))
+                .unwrap_or(""),
+            _ => "",
+        };
+        #[cfg(debug_assertions)]
+        if let Some(port) = std::env::var("MYMEDIA_FIXTURE_PORT")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+        {
+            return q.request(
+                &self.client,
+                &format!("http://127.0.0.1:{port}/{}", q.provider.code()),
+                "",
+            );
+        }
+        q.request(&self.client, q.base(), key)
+    }
+
+    async fn validate(&self, provider: MediaProvider) -> Result<(), String> {
+        match provider {
+            MediaProvider::Tmdb => {
+                self.tmdb
+                    .as_ref()
+                    .ok_or("请先保存 TMDB 凭据")?
+                    .validate(&self.client)
+                    .await
+            }
+            MediaProvider::Bangumi => self.bangumi.validate(&self.client).await,
+            _ => Err("来源无需验证".into()),
+        }
+    }
+    async fn gather_candidates(
+        &self,
+        kind: MediaKind,
+        query: &str,
+        provider: Option<MediaProvider>,
+        language: &str,
+    ) -> Result<SearchResult, String> {
+        let query = query
+            .trim()
+            .trim_start_matches('《')
+            .trim_end_matches('》')
+            .trim();
+        if kind == MediaKind::Av
+            || query.is_empty()
+            || query.chars().count() > 160
+            || !query.chars().any(char::is_alphanumeric)
+        {
+            return Err("请输入电影或剧集名称（最多 160 个字符）。".into());
+        }
+        Ok(media::search(
+            &self.client,
+            &self.entities,
+            (self.tmdb.as_ref(), &self.bangumi),
+            kind,
+            query,
+            language,
+            provider,
+        )
+        .await)
+    }
+
+    async fn gather_media(
+        &self,
+        kind: MediaKind,
+        provider: MediaProvider,
+        id: &str,
+        language: &str,
+    ) -> Result<LookupResponse, String> {
+        let key = work_key(kind, provider, id)?;
+        let sources = media::collect(
+            &self.client,
+            &self.entities,
+            (self.tmdb.as_ref(), &self.bangumi),
+            kind,
+            provider,
+            id,
+            language,
+        )
+        .await?;
+        let query = sources
+            .iter()
+            .find_map(|source| source.fields.get("title")?.as_str())
+            .unwrap_or(id)
+            .to_owned();
+        make_lookup(kind, &query, Some(&key), sources)
+    }
+}
+
+fn work_key(kind: MediaKind, provider: MediaProvider, id: &str) -> Result<String, String> {
+    let digits = if provider == MediaProvider::Wikidata {
+        id.strip_prefix('Q').unwrap_or("")
+    } else {
+        id
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || !digits.parse::<u64>().is_ok_and(|n| n > 0) {
+        return Err("外部 ID 无效".into());
+    }
+    Ok(match provider {
+        MediaProvider::Wikidata => format!("Wikidata-{id}"),
+        MediaProvider::Tvmaze => format!("TVmaze-{id}"),
+        MediaProvider::Tmdb => format!("TMDB-{}-{id}", kind.code()),
+        MediaProvider::Bangumi => format!(
+            "Bangumi-{}",
+            media::bangumi::id(id).ok_or("Bangumi ID 无效。")?
+        ),
+    })
+}
