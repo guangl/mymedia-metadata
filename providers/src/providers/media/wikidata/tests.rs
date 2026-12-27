@@ -159,16 +159,29 @@ fn validates_precision_identity_languages_and_duration_units() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn retains_slow_primary_when_alternate_fails_or_never_finishes() {
-    let primary = || async {
-        tokio::time::sleep(Duration::from_millis(1600)).await;
+    let primary = |delay| async move {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
         Ok(json!("primary"))
     };
-    let (failed, pending) = tokio::join!(
-        entity_response(primary(), async { Err(Failure::NotFound) }),
-        entity_response(primary(), std::future::pending())
+    let lookup = |delay, available| {
+        entity_response(primary(delay), async move {
+            match available {
+                Some(true) => Ok(json!("alternate")),
+                Some(false) => Err(Failure::NotFound),
+                None => std::future::pending().await,
+            }
+        })
+    };
+    let (failed, pending, fast, alternate) = tokio::join!(
+        lookup(1600, Some(false)),
+        lookup(1600, None),
+        lookup(10, Some(true)),
+        lookup(1600, Some(true))
     );
+    assert_eq!(fast.ok(), Some(json!("primary")));
+    assert_eq!(alternate.ok(), Some(json!("alternate")));
     assert_eq!(failed.ok(), Some(json!("primary")));
     assert_eq!(pending.ok(), Some(json!("primary")));
 }

@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use axum::{Json, Router, http::StatusCode, routing::post};
 use reqwest::{Client, header::AUTHORIZATION};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, env};
 use tokio::net::TcpListener;
 
 #[test]
@@ -274,6 +274,8 @@ async fn remote_checks_every_field_and_rejects_invalid_or_oversized_payloads() {
         }))
         .route("/v1/search",post(|Json(q):Json<Search>|async move{
             match q.query.as_str(){
+                "unauthorized"=>StatusCode::FORBIDDEN.into_response(),
+                "rejected"=>(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"unsupported"}))).into_response(),
                 "busy"=>StatusCode::TOO_MANY_REQUESTS.into_response(),
                 "large"=>vec![b'x';16*1024*1024+1].into_response(),
                 "bad"=>StatusCode::UNPROCESSABLE_ENTITY.into_response(),
@@ -331,6 +333,17 @@ async fn remote_checks_every_field_and_rejects_invalid_or_oversized_payloads() {
             .await
             .is_err()
     );
+    for (query, message) in [("unauthorized", "令牌"), ("rejected", "unsupported")] {
+        let result = remote
+            .search(Search {
+                kind: MediaKind::Series,
+                provider: None,
+                language: "en".into(),
+                query: query.into(),
+            })
+            .await;
+        assert!(matches!(result, Err(ref error) if error.contains(message)));
+    }
     for query in ["busy", "large", "bad", "malformed"] {
         assert!(
             remote
@@ -359,4 +372,217 @@ async fn remote_checks_every_field_and_rejects_invalid_or_oversized_payloads() {
 #[test]
 fn rejects_invalid_json_object_keys() {
     assert!(encode(BTreeMap::from([((1, 2), true)])).is_err());
+}
+
+/// The HTTP contract suite replays this test with its loopback sources, in a
+/// separate process so no worker changes the environment of a running test.
+#[tokio::test]
+async fn catalogue_routes_keep_credentials_local() {
+    let catalog = Catalog::new("sample-key", "sample-token").unwrap();
+    let fixture = cfg!(debug_assertions) && env::var("MYMEDIA_FIXTURE_PORT").is_ok();
+    for provider in [
+        MediaProvider::Bangumi,
+        MediaProvider::Tmdb,
+        MediaProvider::Tvmaze,
+        MediaProvider::Wikidata,
+    ] {
+        for movie in [false, true] {
+            for basic in [false, true] {
+                for operation in [
+                    Operation::Work {
+                        id: if provider == MediaProvider::Wikidata {
+                            "Q8"
+                        } else {
+                            "7"
+                        }
+                        .into(),
+                        basic,
+                    },
+                    Operation::Candidates {
+                        title: "Orbit".into(),
+                        year: if basic { "2024" } else { "" }.into(),
+                        anime: basic,
+                    },
+                ] {
+                    let doc = Document {
+                        provider,
+                        movie,
+                        language: "zh-CN".into(),
+                        operation,
+                    };
+                    let req = catalog.document(&doc).unwrap().build().unwrap();
+                    assert_eq!(req.url().host_str() == Some("127.0.0.1"), fixture);
+                    assert_eq!(
+                        req.headers().contains_key(AUTHORIZATION),
+                        !fixture
+                            && matches!(provider, MediaProvider::Tmdb | MediaProvider::Bangumi)
+                    );
+                }
+            }
+        }
+    }
+    let query = Query::TmdbPeople {
+        query: "Alex".into(),
+    };
+    let req = catalog.subscription(&query).unwrap().build().unwrap();
+    assert_eq!(req.headers().contains_key(AUTHORIZATION), !fixture);
+    assert_eq!(req.url().host_str() == Some("127.0.0.1"), fixture);
+    let backend = Backend::Local(Box::new(catalog));
+    let search = |kind, provider, term: &str| {
+        backend.search(Search {
+            kind,
+            query: term.into(),
+            provider,
+            language: "zh-CN".into(),
+        })
+    };
+    assert!(search(MediaKind::Av, None, "Orbit").await.is_err());
+    if !fixture {
+        return;
+    }
+    for provider in [MediaProvider::Tmdb, MediaProvider::Bangumi] {
+        backend.validate(Validate { provider }).await.unwrap();
+    }
+    for term in ["Orbit", "Merge", "tmdb:7", "bangumi:42"] {
+        let result = search(MediaKind::Series, None, term).await.unwrap();
+        assert!(!result.candidates.is_empty(), "{term}: {:?}", result.notes);
+    }
+    for (provider, id) in [
+        (MediaProvider::Tvmaze, "5"),
+        (MediaProvider::Wikidata, "Q8"),
+        (MediaProvider::Tmdb, "7"),
+        (MediaProvider::Bangumi, "42"),
+    ] {
+        let result = search(MediaKind::Series, Some(provider), "Orbit")
+            .await
+            .unwrap();
+        assert_eq!(result.candidates[0].id, id);
+        let record = backend
+            .details(Details {
+                kind: MediaKind::Series,
+                provider,
+                id: id.into(),
+                language: "zh-CN".into(),
+            })
+            .await
+            .unwrap();
+        assert!(record.has_fields());
+    }
+    for (provider, kind, id, valid) in [
+        (MediaProvider::Wikidata, MediaKind::Movie, "Q8", false),
+        (MediaProvider::Wikidata, MediaKind::Series, "Q10", true),
+        (MediaProvider::Tvmaze, MediaKind::Movie, "5", false),
+        (MediaProvider::Tmdb, MediaKind::Movie, "7", true),
+    ] {
+        let response = backend
+            .details(Details {
+                kind,
+                provider,
+                id: id.into(),
+                language: "zh-CN".into(),
+            })
+            .await;
+        assert_eq!(response.is_ok(), valid, "{kind:?} {id}");
+    }
+    for (kind, id) in [
+        (MediaKind::Movie, "43"),
+        (MediaKind::Series, "44"),
+        (MediaKind::Series, "45"),
+    ] {
+        let record = backend
+            .details(Details {
+                kind,
+                provider: MediaProvider::Bangumi,
+                id: id.into(),
+                language: "zh-CN".into(),
+            })
+            .await
+            .unwrap();
+        assert!(record.has_fields());
+    }
+}
+
+#[test]
+fn subscription_routes_bind_parameters_and_reject_invalid_identifiers() {
+    let catalog = Catalog::new("sample-key", "").unwrap();
+    let build = |body: Value| {
+        let query: Query = serde_json::from_value(body).unwrap();
+        catalog.subscription(&query).map(|req| req.build().unwrap())
+    };
+    for body in [
+        json!({"op":"tmdb_credit","id":"1"}),
+        json!({"op":"tmdb_credit","id":"z".repeat(24)}),
+        json!({"op":"maze_lookup","imdb":"tt1"}),
+        json!({"op":"maze_lookup","imdb":"tt123456x"}),
+        json!({"op":"wiki_credits","id":"bad","director":false}),
+        json!({"op":"wiki_entities","ids":[],"aliases":false}),
+        json!({"op":"wiki_entities","ids":["Q0"],"aliases":true}),
+        json!({"op":"bangumi_search","query":".."}),
+    ] {
+        assert!(build(body).is_none());
+    }
+    for flag in [true, false] {
+        for (body, expected) in [
+            (
+                json!({"op":"tmdb_credits","id":1,"movie":flag}),
+                if flag { "movie_credits" } else { "tv_credits" },
+            ),
+            (
+                json!({"op":"tmdb_season","id":1,"season":2,"detail":flag}),
+                if flag {
+                    "/season/2"
+                } else {
+                    "append_to_response=season%2F2"
+                },
+            ),
+            (
+                json!({"op":"maze_credits","id":1,"guest":flag}),
+                if flag {
+                    "guestcastcredits"
+                } else {
+                    "castcredits?embed=show"
+                },
+            ),
+            (
+                json!({"op":"maze_show","id":5,"seasons":flag}),
+                if flag { "embed=seasons" } else { "/shows/5" },
+            ),
+            (
+                json!({"op":"wiki_credits","id":"Q5","director":flag}),
+                if flag { "P57" } else { "P161" },
+            ),
+            (
+                json!({"op":"wiki_entities","ids":["Q5"],"aliases":flag}),
+                if flag { "aliases" } else { "descriptions" },
+            ),
+        ] {
+            let request = build(body).unwrap();
+            assert!(
+                request.url().as_str().contains(expected),
+                "{}",
+                request.url()
+            );
+        }
+    }
+    for (body, part) in [
+        (json!({"op":"tmdb_credit","id":"a".repeat(24)}), "/credit/"),
+        (json!({"op":"maze_people","query":"Sam"}), "/search/people"),
+        (json!({"op":"maze_shows","query":"Orbit"}), "/search/shows"),
+        (json!({"op":"maze_episodes","id":5}), "/seasons/5/episodes"),
+        (json!({"op":"wiki_people","query":"Sam"}), "P31"),
+        (json!({"op":"wiki_series","query":"Orbit"}), "Orbit"),
+        (json!({"op":"bangumi_episodes","id":7}), "subject_id=7"),
+        (
+            json!({"op":"bangumi_related","id":7}),
+            "/subjects/7/subjects",
+        ),
+        (json!({"op":"bangumi_calendar"}), "/calendar"),
+        (
+            json!({"op":"bangumi_search","query":"1/2"}),
+            "/search/subject/1%2F2",
+        ),
+    ] {
+        let req = build(body).unwrap();
+        assert!(req.url().as_str().contains(part), "{}", req.url());
+    }
 }

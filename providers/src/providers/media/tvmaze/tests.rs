@@ -67,4 +67,7 @@ fn rejects_empty_names_and_invalid_episode_indexes() {
     assert_eq!(details(" ", Value::Null, json!([])).status, "unavailable");
     assert_eq!(details("a", Value::Null, json!({})).status, "partial");
     assert_eq!(details("a", Value::Null, json!([])).status, "ok");
+    let complete = details("a", json!({"seasons":[1]}), json!([]));
+    assert_eq!(complete.status, "ok");
+    assert_eq!(complete.data["_embedded"]["seasons"], json!([1]));
 }

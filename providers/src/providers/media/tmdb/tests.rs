@@ -247,6 +247,13 @@ async fn handles_partial_seasons_video_fallback_and_provider_errors() {
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = Client::new();
     assert!(api.validate(&client).await.is_err());
+    let rows = api
+        .search_id(&client, MediaKind::Series, 5, "zh")
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(rows[0].title, "Orbit");
+    assert!(candidate(MediaKind::Series, &json!({"id":0,"name":"invalid"})).is_none());
     for id in 1..=3 {
         let result = api.search_id(&client, MediaKind::Series, id, "en").await;
         assert_eq!(result.is_ok(), id == 2);

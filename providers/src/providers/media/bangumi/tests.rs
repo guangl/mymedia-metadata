@@ -28,8 +28,13 @@ fn validates_authentication_images_and_fractional_episode_bounds() {
         assert!(image(&json!({"large":url}), &["large"]).is_none());
     }
     assert!(image(&json!({"large":"https://lain.bgm.tv/r/a"}), &["large"]).is_some());
+    assert!(image(&json!({"large":"https://lain.bgm.tv/pic/a"}), &["large"]).is_some());
     let episode = episode_fields(&json!({"id":1,"type":0,"sort":4294967296u64})).unwrap();
     assert_eq!(episode["number"].as_f64(), Some(4294967296.0));
+    for number in [1.0, 1.5] {
+        let row = episode_fields(&json!({"id":1,"type":0,"sort":number})).unwrap();
+        assert_eq!(row["number"].as_f64(), Some(number));
+    }
 }
 
 #[tokio::test]

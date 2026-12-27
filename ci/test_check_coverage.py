@@ -5,10 +5,11 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from check_coverage import measure, scenarios, verify
+from check_coverage import measure, raw_metrics, scenarios, verify
 
 
 class CoverageChecks(unittest.TestCase):
@@ -23,8 +24,9 @@ class CoverageChecks(unittest.TestCase):
         self.unit = {
             "filename": str(path),
             "summary": {
+                "lines": {"covered": 2, "count": 2},
                 "functions": {"covered": 1, "count": 1},
-                "branches": {"count": 2},
+                "branches": {"covered": 2, "count": 2},
             },
             "branches": [[1, 3, 1, 7, 1, 0], [1, 3, 1, 7, 0, 2]],
             "segments": [[1, 1, 2, True, True, False], [2, 1, 0, False, False, False]],
@@ -32,6 +34,24 @@ class CoverageChecks(unittest.TestCase):
 
     def metrics(self):
         return measure(self.root, {"files": [self.unit]}, self.lcov)
+
+    @patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
+    def test_raw_miss_fails_even_when_source_positions_pass(self):
+        for key in ("lines", "branches", "functions"):
+            unit = deepcopy(self.unit)
+            unit["summary"][key]["covered"] -= 1
+            report = {"totals": unit["summary"], "files": [unit]}
+            with self.subTest(key=key), redirect_stdout(io.StringIO()):
+                if key != "functions":
+                    verify(measure(self.root, report, self.lcov))
+                with self.assertRaisesRegex(ValueError, "覆盖率不足"):
+                    verify(raw_metrics(report), "LLVM 原始")
+
+    def test_reject_inconsistent_llvm_totals(self):
+        totals = deepcopy(self.unit["summary"])
+        totals["lines"]["count"] += 1
+        with self.assertRaisesRegex(ValueError, "原始汇总与文件计数不一致"):
+            raw_metrics({"files": [self.unit], "totals": totals})
 
     def test_merge_only_identical_branch_spans(self):
         self.assertEqual(self.metrics()["branches"], [2, 2])

@@ -63,6 +63,6 @@ curl -fsS http://127.0.0.1:8789/v1/details \
 
 使用 `cargo test --locked --workspace` 运行 Rust 单元测试。独立镜像在本仓库根目录用 `docker build -t mymedia-metadata:local .` 构建。HTTP 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
 
-安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，运行 `bash ci/coverage.sh`。验收同时检查 `src/` 和 `providers/src/`。用 LCOV 的 DA 记录按文件、行号计数，分支按 LLVM JSON 的源文件和起止行列合并各二进制命中数，分别要求真假两侧命中。函数采用 LLVM 文件汇总。登记场景见 [ci/scenarios.json](ci/scenarios.json)，需有对应的成功测试。零分母、遗漏文件、未命中或场景缺失均会导致验收失败。
+安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，运行 `bash ci/coverage.sh`。验收同时检查 `src/` 和 `providers/src/`。LLVM JSON 原始汇总中的行、函数和分支必须分别达到 100%，逐项核对 `covered == count` 和各文件计数。另用 LCOV 的 DA 记录按文件、行号计数，分支按 LLVM JSON 的源文件和起止行列合并各二进制命中数，分别要求真假两侧命中。函数采用 LLVM 文件汇总。登记场景见 [ci/scenarios.json](ci/scenarios.json)，需有对应的成功测试。零分母、遗漏文件、未命中或场景缺失均会导致验收失败。
 
-同一源码会编进服务进程和不同测试程序。原始汇总与源码位置统计会分别输出，原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。
+HTTP 联测会用同一组本地模拟来源分别验证内嵌查询库和独立服务。两者使用独立进程，避免影响其他测试的来源地址和凭据。LLVM 原始汇总和源码位置统计均须通过。原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。

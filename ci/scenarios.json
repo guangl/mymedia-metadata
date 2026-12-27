@@ -43,5 +43,9 @@
   "subscriptions.operations",
   "subscriptions.failure",
   "catalogue.public",
-  "catalogue.errors"
+  "catalogue.errors",
+  "tests::catalogue_routes_keep_credentials_local",
+  "catalogue.embedded",
+  "providers::tests::request_policy_handles_streams_statuses_and_redirects",
+  "tests::subscription_routes_bind_parameters_and_reject_invalid_identifiers"
 ]

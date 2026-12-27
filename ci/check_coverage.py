@@ -1,5 +1,6 @@
 """Reject incomplete LLVM data and unverified scenarios, including new API errors."""
 
+import itertools
 import json
 import os
 import re
@@ -28,7 +29,7 @@ def source_lines(lcov):
 def mapped_lines(segments):
     """Cross-check DA records against the independently exported LLVM regions."""
     expected = set()
-    for current, following in zip(segments, segments[1:]):
+    for current, following in itertools.pairwise(segments):
         line, _, count, mapped, entry, gap = current
         if count < 0:
             raise ValueError("LLVM 行计数不能为负数")
@@ -98,22 +99,40 @@ def scenarios(root, log):
     if not expected or len(expected) != len(set(expected)):
         raise ValueError("场景清单为空或有重复项")
     passed = set(
-        re.findall(r"^test ([\w:]+)(?: - should panic)? \.\.\. ok$", log, re.M)
+        re.findall(r"^test ([\w:]+)(?: - should panic)? \.\.\. ok$", log, re.MULTILINE)
     )
-    passed.update(re.findall(r"^SCENARIO ([\w.]+)$", log, re.M))
+    passed.update(re.findall(r"^SCENARIO ([\w.]+)$", log, re.MULTILINE))
     missing = set(expected) - passed
     if missing:
         print(f"未验证场景 {sorted(missing)}。请补充断言并确认用例已执行。")
     return [len(expected) - len(missing), len(expected)]
 
 
-def verify(metrics):
+def raw_metrics(report):
+    """Keep LLVM's own denominators, even when merging spans would pass."""
+    metrics = {}
+    for key in METRICS:
+        total = report["totals"][key]
+        hit, count = total["covered"], total["count"]
+        files = [unit["summary"][key] for unit in report["files"]]
+        if any(not 0 <= item["covered"] <= item["count"] for item in files):
+            raise ValueError(f"LLVM 原始文件计数无效 {key}")
+        if (hit, count) != (
+            sum(item["covered"] for item in files),
+            sum(item["count"] for item in files),
+        ):
+            raise ValueError(f"LLVM 原始汇总与文件计数不一致 {key}")
+        metrics[key] = [hit, count]
+    return metrics
+
+
+def verify(metrics, prefix=""):
     ok = True
     for name, (hit, count) in metrics.items():
         complete = count > 0 and hit == count
         # Never use rounded percentages for the gate or label a partial result as 100%.
         label = "100%" if complete else "未达 100%"
-        line = f"{METRICS.get(name, '场景')}覆盖率 {hit}/{count}（{label}）"
+        line = f"{prefix}{METRICS.get(name, '场景')}覆盖率 {hit}/{count}（{label}）"
         print(line)
         if summary := os.getenv("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a") as output:
@@ -128,9 +147,7 @@ def verify(metrics):
 def main():
     directory = ROOT / "coverage"
     (report,) = json.loads((directory / "llvm.json").read_text())["data"]
-    for key, title in METRICS.items():
-        raw = report["totals"][key]
-        print(f"LLVM 原始汇总（{title}） {raw['covered']}/{raw['count']}")
+    verify(raw_metrics(report), "LLVM 原始")
     metrics = measure(ROOT, report, (directory / "llvm.lcov").read_text())
     metrics["scenarios"] = scenarios(ROOT, (directory / "tests.log").read_text())
     verify(metrics)

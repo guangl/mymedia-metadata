@@ -79,6 +79,7 @@ async fn evicts_by_count_and_bytes_and_bypasses_scalars() {
         fetch(i, "[]".into()).await.unwrap();
     }
     assert_eq!(fetch(0, "{}".into()).await.unwrap().unwrap(), "{}");
+    assert_eq!(fetch(0, "[]".into()).await.unwrap().as_deref(), Some("{}"));
     for i in 33..35 {
         fetch(i, json!({"long":"x".repeat(300_000)}).to_string())
             .await

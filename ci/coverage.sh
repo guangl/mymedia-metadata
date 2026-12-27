@@ -26,6 +26,8 @@ build_tests() {
 run_tests() {
   # Cargo builds the unit and HTTP executables once. They can then run concurrently
   # on this runner, including HTTP child processes with their own LLVM profiles.
+  # The contract runner sets its own loopback override for child processes.
+  unset MYMEDIA_FIXTURE_PORT
   local exe i failed=0
   local -a pids=() logs=()
   while IFS= read -r exe; do
@@ -42,7 +44,13 @@ run_tests() {
     wait "${pids[$i]}" || failed=1
   done
   cat "${logs[@]}" | tee coverage/tests.log
-  PYTHONOPTIMIZE=0 python3 tests/contract.py "$CARGO_TARGET_DIR/debug/mymedia-metadata" | tee -a coverage/tests.log
+  local providers
+  providers=$(jq -ers '
+    [.[] | select(.reason == "compiler-artifact" and .profile.test
+      and .target.name == "metadata_providers" and .executable) | .executable]
+    | unique | if length == 1 then .[0] else error("expected provider test executable") end
+  ' coverage/targets.jsonl)
+  PYTHONOPTIMIZE=0 python3 tests/contract.py "$CARGO_TARGET_DIR/debug/mymedia-metadata" "$providers" | tee -a coverage/tests.log
   return "$failed"
 }
 

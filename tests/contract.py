@@ -33,36 +33,36 @@ def entity():
         "P364": claim({"id": "Q1860"}, {"id": "Q990"}),
         "P2047": claim({"amount": "+1200", "unit": "Q11574"}),
     }
-    return dict(
-        id="Q8",
-        claims=claims,
-        labels={"zh": {"value": "轨道"}},
-        aliases={"en": [{"value": "Path"}]},
-    )
+    return {
+        "id": "Q8",
+        "claims": claims,
+        "labels": {"zh": {"value": "轨道"}},
+        "aliases": {"en": [{"value": "Path"}]},
+    }
 
 
 def subject(uid):
-    return dict(
-        id=uid,
-        type=6 if uid == 43 else 2,
-        platform="电影" if uid == 43 else "TV",
-        name="Orbit",
-        name_cn="轨道",
-        date="2024-01-01",
-        eps=2,
-        rating=dict(score=8, total=20),
-        tags=[dict(name="科幻")],
-        images={"large": "https://lain.bgm.tv/pic/cover.jpg"},
-        infobox=[
-            dict(
-                key="语言",
-                value="日语、英语、中文、普通话、粤语、韩语、法语、德语、俄语、西班牙语、意大利语、泰语、未知",
-            ),
-            dict(key="单集片长", value="20分钟"),
-            dict(key="官方网站", value="https://example.org"),
-            dict(key="别名", value=[dict(v="Path")]),
+    return {
+        "id": uid,
+        "type": 6 if uid == 43 else 2,
+        "platform": "电影" if uid == 43 else "TV",
+        "name": "Orbit",
+        "name_cn": "轨道",
+        "date": "2024-01-01",
+        "eps": 2,
+        "rating": {"score": 8, "total": 20},
+        "tags": [{"name": "科幻"}],
+        "images": {"large": "https://lain.bgm.tv/pic/cover.jpg"},
+        "infobox": [
+            {
+                "key": "语言",
+                "value": "日语、英语、中文、普通话、粤语、韩语、法语、德语、俄语、西班牙语、意大利语、泰语、未知",
+            },
+            {"key": "单集片长", "value": "20分钟"},
+            {"key": "官方网站", "value": "https://example.org"},
+            {"key": "别名", "value": [{"v": "Path"}]},
         ],
-    )
+    }
 
 
 class Source(BaseHTTPRequestHandler):
@@ -84,7 +84,7 @@ class Source(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
-        params = dict((k, v[0]) for k, v in parse_qs(url.query).items())
+        params = {k: v[0] for k, v in parse_qs(url.query).items()}
         key = path.rsplit("/", 1)[-1]
         if path == "/tvmaze/shows/99":
             return self.answer(301, Location="https://api.tvmaze.com/shows/5")
@@ -133,75 +133,83 @@ class Source(BaseHTTPRequestHandler):
                 200,
                 {
                     "results": [
-                        dict(
-                            id=i,
-                            title="轨道",
-                            name="轨道",
-                            original_name="Orbit",
-                            original_title="Orbit",
-                            first_air_date="2024-01-01",
-                        )
+                        {
+                            "id": i,
+                            "title": "轨道",
+                            "name": "轨道",
+                            "original_name": "Orbit",
+                            "original_title": "Orbit",
+                            "first_air_date": "2024-01-01",
+                        }
                         for i in (7, 8)
                     ]
                 },
             )
         if path == "/TMDB/3/authentication":
-            return self.answer(200, dict(success=True))
+            return self.answer(200, {"success": True})
         if key == "videos":
             return self.answer(200, {"results": []})
         if path.startswith(("/TMDB/3/tv/", "/TMDB/3/movie/")):
             return self.answer(
                 200,
-                dict(
-                    id=int(key),
-                    name="Orbit",
-                    title="Orbit",
-                    original_language="en",
-                    genres=[dict(name="Drama")],
-                ),
+                {
+                    "id": int(key),
+                    "name": "Orbit",
+                    "title": "Orbit",
+                    "original_language": "en",
+                    "genres": [{"name": "Drama"}],
+                },
             )
         if path == "/TVmaze/search/shows":
             return self.answer(
                 200,
                 [
-                    dict(
-                        show=dict(
-                            id=i,
-                            name="Orbit",
-                            language="English",
-                            premiered="2024-01-01",
-                        )
-                    )
+                    {
+                        "show": {
+                            "id": i,
+                            "name": "Orbit",
+                            "language": "English",
+                            "premiered": "2024-01-01",
+                        }
+                    }
                     for i in (5, 6)
                 ],
             )
         if path == "/TVmaze/shows/5":
             return self.answer(
                 200,
-                dict(
-                    id=5,
-                    name="Orbit",
-                    summary="<p>Story</p>",
-                    language="English",
-                    _embedded={"seasons": [dict(number=1)]},
-                ),
+                {
+                    "id": 5,
+                    "name": "Orbit",
+                    "summary": "<p>Story</p>",
+                    "language": "English",
+                    "_embedded": {"seasons": [{"number": 1}]},
+                },
             )
         if path == "/TVmaze/shows/5/episodes":
             return self.answer(200, [])
         if path == "/Bangumi/v0/me":
-            return self.answer(200, dict(id=1))
+            return self.answer(200, {"id": 1})
         if path == "/Bangumi/v0/search/subjects":
-            return self.answer(200, {"data": [subject(42), subject(41), subject(43)]})
+            return self.answer(
+                200, {"data": [subject(42), subject(41), subject(43), subject(0)]}
+            )
         if path == "/Bangumi/v0/episodes":
             uid = int(params["subject_id"])
             data = [
-                dict(id=1, type=0, ep=1, duration_seconds=1200, name="Pilot"),
-                dict(id=2, type=1, sort=1.5),
-                dict(id=3, type=2),
+                {
+                    "id": 1,
+                    "type": 0,
+                    "ep": 1,
+                    "duration_seconds": 1200,
+                    "name": "Pilot",
+                },
+                {"id": 2, "type": 1, "sort": 1.5},
+                {"id": 3, "type": 2},
             ]
             return self.answer(
                 200,
-                dict(offset=0, total=len(data), data=data)
+                {"offset": 0, "total": len(data), "data": data}
                 if uid != 44
                 else {"total": 1, "offset": 0, "data": []},
             )
@@ -212,12 +220,12 @@ class Source(BaseHTTPRequestHandler):
                 return self.answer(
                     200,
                     [
-                        dict(name="Alex", relation="导演"),
-                        dict(name="Sam", relation="主演"),
+                        {"name": "Alex", "relation": "导演"},
+                        {"name": "Sam", "relation": "主演"},
                     ],
                 )
             if key == "characters":
-                return self.answer(200, [dict(actors=[dict(name="Alice")])])
+                return self.answer(200, [{"actors": [{"name": "Alice"}]}])
             return self.answer(200, subject(int(key)))
         if path == "/Wikidata/w/api.php":
             if params.get("ids") in ("Q991", "Q101"):
@@ -240,11 +248,11 @@ class Source(BaseHTTPRequestHandler):
                     200,
                     {
                         "entities": {
-                            i: dict(
-                                id=i,
-                                labels={"en": {"value": "Alice"}},
-                                claims={"P218": claim("xx")},
-                            )
+                            i: {
+                                "id": i,
+                                "labels": {"en": {"value": "Alice"}},
+                                "claims": {"P218": claim("xx")},
+                            }
                             for i in params["ids"].split("|")
                         }
                     },
@@ -277,11 +285,11 @@ class Source(BaseHTTPRequestHandler):
             return self.answer(200, {"query": {"search": hits}})
         if key in ("Q10.json", "Q11.json", "Q13.json", "Q14.json", "Q15.json"):
             uid = key.split(".")[0]
-            data = dict(
-                id=uid,
-                labels={"en": {"value": "Orbit"}},
-                claims={"P31": claim({"id": "Q5398426"})},
-            )
+            data = {
+                "id": uid,
+                "labels": {"en": {"value": "Orbit"}},
+                "claims": {"P31": claim({"id": "Q5398426"})},
+            }
             if uid == "Q10":
                 data["claims"].update(
                     P364=claim({"id": "Q991"}),
@@ -309,13 +317,13 @@ class Source(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def call(action, body, status=200):
+def call(action, body, status=200, *, token="internal"):
     req = Request(
         address + "/v1/" + action,
         json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
-            "Authorization": "Bearer internal",
+            "Authorization": "Bearer " + token,
         },
     )
     try:
@@ -413,11 +421,12 @@ def subscriptions():
 
 def catalogues():
     def query(provider, kind="series"):
-        return dict(kind=kind, provider=provider, language="zh-CN")
+        return {"kind": kind, "provider": provider, "language": "zh-CN"}
 
+    call("search", {}, 401, token="wrong")
     for provider in ("tmdb", "bangumi"):
-        assert call("validate", dict(provider=provider)) is None
-    call("validate", dict(provider="tvmaze"), 422)
+        assert call("validate", {"provider": provider}) is None
+    call("validate", {"provider": "tvmaze"}, 422)
     for provider, uid in [
         ("tvmaze", "5"),
         ("wikidata", "Q8"),
@@ -427,25 +436,29 @@ def catalogues():
         options = query(provider)
         rows = call("search", dict(options, query="Orbit"))["candidates"]
         assert rows and rows[0]["id"] == uid, (provider, rows)
+        if provider == "bangumi":
+            assert [row["id"] for row in rows] == ["42", "41"]
         record = call("details", dict(options, id=uid))["record"]
         assert record["fields"]["title"], record
         if provider == "bangumi":
             assert len(record["fields"]["episodes"]) == 2
         for movie in (True, False):
-            body = dict(provider=provider, language="zh-CN", movie=movie)
+            body = {"provider": provider, "language": "zh-CN", "movie": movie}
             for basic in (True, False):
                 call(
                     "work/document",
-                    dict(body, operation={"work": dict(id=uid, basic=basic)}),
+                    dict(body, operation={"work": {"id": uid, "basic": basic}}),
                 )
                 call(
                     "search/document",
                     dict(
                         body,
                         operation={
-                            "candidates": dict(
-                                title="Orbit", year="2024" if basic else "", anime=basic
-                            )
+                            "candidates": {
+                                "title": "Orbit",
+                                "year": "2024" if basic else "",
+                                "anime": basic,
+                            }
                         },
                     ),
                 )
@@ -476,12 +489,12 @@ def catalogues():
         assert call("search", dict(query("tmdb"), query=term))["notes"]
     call(
         "work/document",
-        dict(
-            provider="tvmaze",
-            language="en",
-            movie=False,
-            operation={"work": {"id": "99", "basic": True}},
-        ),
+        {
+            "provider": "tvmaze",
+            "language": "en",
+            "movie": False,
+            "operation": {"work": {"id": "99", "basic": True}},
+        },
         422,
     )
     for provider, term in (
@@ -516,6 +529,9 @@ def catalogues():
         "original_languages"
     ]
     assert call("search", dict(query(None, "movie"), query="Film"))["candidates"]
+    assert call("search", dict(query("tvmaze", "movie"), query="Film"))["notes"]
+    mismatch = call("details", dict(query("bangumi"), id="43"))["record"]
+    assert not mismatch["fields"] and "类型" in mismatch["sources"][0]["note"]
     print("SCENARIO catalogue.public")
     print("SCENARIO catalogue.errors")
 
@@ -534,6 +550,25 @@ if __name__ == "__main__":
             MYMEDIA_BANGUMI_TOKEN="fixture",
             NO_PROXY="127.0.0.1",
         )
+        # Run the same provider library in both configurations. A fresh process
+        # keeps fixture routing isolated from concurrent tests and the HTTP server.
+        if len(sys.argv) > 2:
+            cases = [
+                "tests::catalogue_routes_keep_credentials_local",
+                "providers::tests::request_policy_handles_streams_statuses_and_redirects",
+            ]
+            result = subprocess.run(
+                [sys.argv[2], "--exact", *cases, "--format", "pretty"],
+                check=False,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=45,
+            )
+            assert result.returncode == 0 and all(
+                f"test {case} ... ok" in result.stdout for case in cases
+            ), (result.stdout, result.stderr)
+            print("SCENARIO catalogue.embedded")
         with subprocess.Popen(
             [sys.argv[1]], env=env, stderr=subprocess.PIPE, text=True
         ) as process:
