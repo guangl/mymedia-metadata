@@ -241,3 +241,84 @@ where
 #[cfg(test)]
 #[path = "../../tests/unit/providers/matching/tests.rs"]
 mod tests;
+
+pub fn validate_edit(key: &str, value: &str) -> Result<(), &'static str> {
+    match key {
+        "tmdbScore" | "imdbScore" | "bangumiScore"
+            if !value.is_empty()
+                && !value.parse::<f64>().is_ok_and(|v| (0.0..=10.).contains(&v)) =>
+        {
+            return Err("评分应为 0 到 10");
+        }
+        "tmdbVotes" | "imdbVotes" | "bangumiVotes"
+            if !value.is_empty() && value.parse::<u64>().is_err() =>
+        {
+            return Err("评分人数应为非负整数");
+        }
+        "bangumiId"
+            if !value.is_empty()
+                && (value.starts_with('0') || !crate::fields::valid_id("bangumi", value)) =>
+        {
+            return Err("Bangumi ID 应为正整数");
+        }
+        "season" | "episode" if !value.is_empty() && value.parse::<u16>().is_err() => {
+            return Err("季集编号应为非负整数");
+        }
+        "series" | "title" if value.is_empty() => return Err("名称不能为空"),
+        "mediaType" if !matches!(value, "movie" | "tv") => return Err("来源类型无效"),
+        "groupId"
+            if !value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-') =>
+        {
+            return Err("分集组 ID 无效");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+pub fn edit_row(
+    row: &Value,
+    action: &str,
+    provider: &str,
+    external_id: &str,
+    unlock: &[String],
+    patch: &Value,
+) -> (Value, Value) {
+    let mut locks = row["locked"].as_array().cloned().unwrap_or_default();
+    let mut fields = row["fields"].clone();
+    let current = fields.as_object_mut().expect("catalog fields");
+    let patch = patch.as_object().expect("validated edit fields");
+    for (key, marker) in [
+        ("title", "_verifiedTitle"),
+        ("original", "_verifiedOriginal"),
+        ("summary", "_summarySource"),
+        ("episodeSummary", "_episodeSummarySource"),
+    ] {
+        let summary = key.ends_with("Summary") || key == "summary";
+        let unlocked =
+            !summary && locks.iter().any(|v| v == key) && unlock.iter().any(|v| v == key);
+        if unlocked || patch.get(key).is_some_and(|v| Some(v) != current.get(key)) {
+            current.remove(marker);
+            if summary {
+                for machine in ["_machine", "_machineSource", "_machineTarget"] {
+                    if let Some(Value::Object(translations)) = current.get_mut(machine) {
+                        translations.remove(key);
+                        if translations.is_empty() {
+                            current.remove(machine);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if action == "match" && (row["provider"] != provider || row["external_id"] != external_id) {
+        current.retain(|k, _| locks.iter().any(|v| v == k));
+    }
+    current.extend(patch.clone());
+    locks.extend(patch.keys().cloned().map(Value::String));
+    locks.retain(|k| !unlock.iter().any(|v| k == v));
+    locks.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    locks.dedup();
+    (json!([row["id"], locks]), fields)
+}

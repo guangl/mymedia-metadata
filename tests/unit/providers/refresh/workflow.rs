@@ -6,7 +6,7 @@ use crate::{
         chapters::Fact,
         prepare,
         translation::{allow_standby, reusable},
-        workflow::{Image, Images, RefreshHost, run},
+        workflow::{Image, Images, RefreshHost, Schedule, run},
     },
     resolution::Choice,
     source::{Candidate, Result, Source},
@@ -231,4 +231,28 @@ fn projection_preserves_identity_and_checks_the_release_day_in_japan() {
     assert_eq!(view["upcoming"], true);
     assert_eq!(view["date"], "2026-01-03");
     assert_eq!(view["poster"], "remote");
+}
+
+#[test]
+fn notification_suppresses_repeats_and_omits_retry_suffix() {
+    let notice = |note: &str, failures, previous: &str, prior| {
+        Schedule {
+            note: note.into(),
+            failures,
+            days: None,
+            seconds: 0,
+            forced: false,
+        }
+        .notice(previous, prior)
+    };
+    assert!(notice("已采集", 0, "", 0).is_none());
+    assert!(notice("未找到唯一匹配", 0, "未找到唯一匹配", 0).is_none());
+    assert!(notice("采集失败", 2, "采集失败", 1).is_none());
+    assert_eq!(notice("未找到唯一匹配", 0, "", 0).unwrap().0, "未匹配");
+    assert_eq!(notice("已采集，映射异常", 0, "", 0).unwrap().0, "映射冲突");
+    assert_eq!(
+        notice("采集失败，次日重试", 1, "", 0),
+        Some(("元数据采集失败", "采集失败".into()))
+    );
+    assert!(notice("采集失败", 2, "采集失败，重试中", 1).is_some());
 }

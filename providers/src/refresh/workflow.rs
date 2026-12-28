@@ -264,3 +264,31 @@ pub fn schedule(
         forced: forced && failed,
     }
 }
+
+pub const NOTICE_CATEGORIES: &[&str] = &["未匹配", "映射冲突", "元数据采集失败"];
+impl Schedule {
+    pub fn notice(&self, previous: &str, failures: i32) -> Option<(&'static str, String)> {
+        let note = &self.note;
+        let failed = self.failures > 0 && (failures == 0 || previous.starts_with("采集失败，"));
+        let changed = note != previous
+            && (note == "未找到唯一匹配" || (note.starts_with("已采集") && note.contains("映射")));
+        if !failed && !changed {
+            return None;
+        }
+        let category = if note == "未找到唯一匹配" {
+            NOTICE_CATEGORIES[0]
+        } else if note.contains("映射") {
+            NOTICE_CATEGORIES[1]
+        } else {
+            NOTICE_CATEGORIES[2]
+        };
+        let message = note
+            .split("，次日")
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(240)
+            .collect();
+        Some((category, message))
+    }
+}

@@ -106,6 +106,7 @@ rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,
 | 位置 | 职责 |
 | --- | --- |
 | [进程入口](src/main.rs) 与 [RPC 服务](src/http.rs) | 监听、鉴权、请求限制与关闭 |
+| [目录规则](core/src/catalog.rs)、[分集清单](core/src/inventory.rs)、[观看顺序](core/src/ordering.rs) 和 [采集命令](core/src/harvest.rs) | 依据调用方传入的记录或条件判断映射、资料质量、缺集和状态转换。见[规则测试](tests/core/) |
 | [共享查询库](providers/src/lib.rs) | 来源选择、搜索、详情与结果合并 |
 | [导出图片](providers/src/assets/) | 按来源选择封面、背景、剧照与人员照片，识别职务并去重。私密来源的图片只由进程内查询库下载。 |
 | [单次详情查询](providers/src/source/detail/mod.rs) | 作品、季集与来源特有字段 |

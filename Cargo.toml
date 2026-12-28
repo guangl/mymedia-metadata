@@ -1,6 +1,6 @@
 [workspace]
-members = ["providers"]
-default-members = [".", "providers"]
+members = ["providers","core"]
+default-members = [".", "providers","core"]
 resolver = "3"
 
 [workspace.package]

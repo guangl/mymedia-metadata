@@ -245,3 +245,73 @@ async fn movie_enrichment_stops_after_adequate_data_and_tolerates_missing_links(
     assert_eq!(primary["_movieResolved"], true);
     assert_eq!(primary["summary"], "existing");
 }
+
+#[test]
+fn validates_catalog_patches_at_provider_boundaries() {
+    for (key, value) in [
+        ("tmdbScore", "-0.1"),
+        ("imdbScore", "10.1"),
+        ("bangumiScore", "NaN"),
+        ("tmdbScore", "x"),
+        ("tmdbVotes", "-1"),
+        ("imdbVotes", "1.2"),
+        ("bangumiVotes", "x"),
+        ("bangumiId", "0"),
+        ("bangumiId", "x"),
+        ("season", "65536"),
+        ("episode", "-1"),
+        ("series", ""),
+        ("title", ""),
+        ("mediaType", "series"),
+        ("groupId", "../name"),
+    ] {
+        assert!(super::validate_edit(key, value).is_err(), "{key}: {value}");
+    }
+    for (key, value) in [
+        ("tmdbScore", "0"),
+        ("imdbScore", "10"),
+        ("bangumiScore", ""),
+        ("tmdbVotes", "0"),
+        ("imdbVotes", ""),
+        ("bangumiVotes", "1"),
+        ("bangumiId", ""),
+        ("bangumiId", "1"),
+        ("season", ""),
+        ("episode", "65535"),
+        ("title", "a"),
+        ("series", "b"),
+        ("mediaType", "tv"),
+        ("mediaType", "movie"),
+        ("groupId", "id-3"),
+        ("extra", "x"),
+    ] {
+        assert!(super::validate_edit(key, value).is_ok(), "{key}: {value}");
+    }
+}
+
+#[test]
+fn editing_clears_only_stale_evidence_and_preserves_manual_values_on_rematch() {
+    let row = json!({"id":"id","provider":"tmdb","external_id":"1","locked":["title","original"],
+        "fields":{"title":"Manual","original":"Initial","_verifiedTitle":true,"_verifiedOriginal":true,
+          "summary":"old","_summarySource":"tmdb","_episodeSummarySource":"other",
+          "_machine":{"summary":"old","episodeSummary":"other"},"_machineSource":{"summary":"old"}}});
+    let (locks, fields) = super::edit_row(
+        &row,
+        "edit",
+        "",
+        "",
+        &["title".into()],
+        &json!({"summary":"new","original":"Initial"}),
+    );
+    assert_eq!(locks, json!(["id", ["original", "summary"]]));
+    assert!(fields.get("_verifiedTitle").is_none());
+    assert_eq!(fields["_verifiedOriginal"], true);
+    assert!(fields.get("_summarySource").is_none() && fields.get("_machineSource").is_none());
+    assert_eq!(fields["_machine"], json!({"episodeSummary":"other"}));
+    for (provider, id) in [("tmdb", "2"), ("bangumi", "1")] {
+        let (_, fields) = super::edit_row(&row, "match", provider, id, &[], &json!({}));
+        assert_eq!(fields, json!({"title":"Manual","original":"Initial"}));
+    }
+    let (_, unchanged) = super::edit_row(&row, "match", "tmdb", "1", &[], &json!({}));
+    assert_eq!(unchanged, row["fields"]);
+}
