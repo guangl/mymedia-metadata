@@ -118,7 +118,7 @@ impl Catalog {
             MediaProvider::Tmdb => {
                 self.tmdb
                     .as_ref()
-                    .ok_or("请先保存 TMDB 凭据")?
+                    .ok_or("请配置 MYMEDIA_TMDB_API_KEY")?
                     .validate(&self.client)
                     .await
             }

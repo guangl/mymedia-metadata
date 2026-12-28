@@ -42,7 +42,7 @@ MYMEDIA_BIND=127.0.0.1:8789 target/debug/mymedia-metadata
 
 启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只填写服务根地址。留空时片屿使用进程内的查询库。修改后重启相应进程。
 
-TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。独立部署时在元数据服务设置来源凭据，在片屿端启用对应来源。网页中保存在数据库的凭据不会发给独立服务。采集页面的来源验证会检查选中的查询后端。
+TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。内置模式由主进程读取来源环境变量，远程模式由独立服务读取。两种模式均不读取数据库中的旧凭据。采集页面的来源验证会检查选中的查询后端。
 
 ### 使用容器
 

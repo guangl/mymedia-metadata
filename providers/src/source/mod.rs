@@ -284,7 +284,7 @@ impl Source {
     ) -> Result<Self> {
         if endpoint.is_none() && name == "tmdb" && key.is_empty() {
             return Err(ConnectError::invalid_argument(
-                "请先保存 TMDB API Key 或读取令牌",
+                "请配置 MYMEDIA_TMDB_API_KEY",
             ));
         }
         let mut source = Self::new(name, lang, kind, key)?;
