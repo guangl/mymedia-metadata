@@ -4,6 +4,7 @@ default-members = [".", "providers"]
 resolver = "3"
 
 [workspace.package]
+repository = "https://github.com/guangl/mymedia-metadata"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -19,9 +20,13 @@ tokio = "1.55.0"
 
 [package]
 name = "mymedia-metadata"
-version = "0.1.0"
-edition = "2024"
-license = "Apache-2.0"
+description = "电影、电视剧与番剧的元数据搜索和详情查询服务"
+repository.workspace = true
+publish = false
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 axum.workspace = true

@@ -7,6 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: |
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -19,3 +21,24 @@ jobs:
         with:
           name: coverage
           path: coverage/
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: 检查容器、署名与 HTTP 访问控制
+        run: |
+          set -euo pipefail
+          docker build -t mymedia-metadata:ci .
+          export MYMEDIA_METADATA_TOKEN="$(openssl rand -hex 32)"
+          id=$(docker run -d --read-only --cap-drop ALL -p 127.0.0.1::8789 \
+            -e MYMEDIA_METADATA_TOKEN mymedia-metadata:ci)
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for file in LICENSE NOTICE THIRD_PARTY.md; do
+            docker exec "$id" cat "/usr/share/doc/mymedia-metadata/$file" | cmp - "$file"
+          done
+          url="http://$(docker port "$id" 8789/tcp)"
+          test "$(curl --retry 5 --retry-connrefused -sS -o /dev/null -w '%{http_code}' "$url/health")" = 204
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{}' "$url/v1/search")" = 401

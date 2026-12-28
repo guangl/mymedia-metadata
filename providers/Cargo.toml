@@ -3,6 +3,9 @@ name = "metadata-providers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "片屿与元数据服务共用的公开来源查询库"
+publish = false
 
 [dependencies]
 blake3 = "1.8.9"

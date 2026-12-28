@@ -1,6 +1,19 @@
-# 独立元数据服务
+# 片屿元数据服务 · MyMedia Metadata
 
-片屿默认在进程内查询公开元数据。需要给多个程序共用同一组来源凭据时，可以单独运行 [mymedia-metadata](.)。它只需要访问外部来源，无需 PostgreSQL、Redis、FFmpeg 或媒体目录。与片屿共用 [metadata-providers](providers) 的 Rust 实现。
+[![持续集成](https://github.com/guangl/mymedia-metadata/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guangl/mymedia-metadata/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2024-934729)](Cargo.toml)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-2767bc)](LICENSE)
+
+为电影、电视剧和番剧提供统一的搜索与详情接口。可以独立运行 HTTP 服务，集中管理来源密钥，也可以像[片屿](https://github.com/guangl/my-media)一样直接使用 [Rust 查询库](providers)。两种部署方式共用同一套来源实现，均无需数据库、FFmpeg 或媒体目录。
+
+[快速开始](#在本机运行) · [接入订阅](#接入订阅服务) · [HTTP 接口](#http-接口) · [验证](#验证)
+
+[版本记录](CHANGELOG.md) · [使用帮助](SUPPORT.md) · [参与贡献](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [第三方声明](THIRD_PARTY.md)
+
+> [!IMPORTANT]
+> 同一实例的调用者共用来源凭据、缓存与并发额度。不同信任范围请使用不同实例，只向可信客户端开放业务接口。
+
+## 服务边界
 
 | 功能 | 执行位置 |
 | --- | --- |
@@ -9,7 +22,7 @@
 | 片库语言策略、人物和角色、合集、部分季集与百科补充、海报下载、私有来源 | 片屿仍可直接访问相应来源 |
 | 路径、订阅候选缓存、字段锁、任务和重试、翻译、写库、导出 | 片屿 |
 
-服务端点按同一可信环境设计。共用实例的调用者共用来源凭据、缓存及并发额度。不同权限范围请使用不同实例。服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。订阅服务可通过环境变量接入。
+服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。订阅服务可通过环境变量接入。
 
 ## 在本机运行
 
@@ -24,6 +37,19 @@ MYMEDIA_BIND=127.0.0.1:8789 target/debug/mymedia-metadata
 启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只设置独立服务的地址，不要附加 `/v1`。修改后重启相应进程。
 
 TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。在两个进程中分别配置相同的来源凭据，尤其是自动入库仍须在片屿端启用对应来源。网页中保存在数据库的凭据不会发给独立服务。采集页面的来源验证会检查选中的查询后端。
+
+### 使用容器
+
+在已经导出令牌的终端执行。若本机进程仍在运行，请先停止它以释放端口。
+
+```sh
+docker build -t mymedia-metadata:local .
+docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
+  -e MYMEDIA_METADATA_TOKEN -e MYMEDIA_TMDB_API_KEY -e MYMEDIA_BANGUMI_TOKEN \
+  mymedia-metadata:local
+```
+
+在另一个终端执行 `curl -i http://127.0.0.1:8789/health`，成功时返回 204。带令牌的查询示例见 [HTTP 接口](#http-接口)。
 
 ## 接入订阅服务
 
@@ -59,9 +85,18 @@ curl -fsS http://127.0.0.1:8789/v1/details \
 
 来源名为 tmdb、bangumi、tvmaze 或 wikidata。TVmaze 只用于剧集。Wikidata 编号需保留 Q 前缀。接入其他程序时优先使用 search 和 details。
 
+## 源码导览
+
+| 位置 | 职责 |
+| --- | --- |
+| [进程入口](src/main.rs) 与 [HTTP 路由](src/http.rs) | 监听、鉴权、请求限制与关闭 |
+| [共享查询库](providers/src/lib.rs) | 来源选择、搜索、详情与结果合并 |
+| [订阅查询](providers/src/subscriptions.rs) | 作品关系、人物与季集等只读操作 |
+| [契约测试](tests/contract.py) | 在本机模拟来源并验证服务响应 |
+
 ## 验证
 
-使用 `cargo test --locked --workspace` 运行 Rust 单元测试。独立镜像在本仓库根目录用 `docker build -t mymedia-metadata:local .` 构建。HTTP 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
+使用 `cargo test --locked --workspace` 运行 Rust 单元测试。HTTP 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
 
 安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，在服务根目录运行 `bash ci/coverage.sh`。独立仓库和片屿 CI 都调用这个脚本。
 
