@@ -1,0 +1,42 @@
+//! Bulk provider imports remain local so multi-gigabyte archives never cross the RPC boundary.
+pub use archive::{Archive, archive};
+pub use ratings::ratings;
+use reqwest::Client;
+pub use snapshot::{Snapshot, snapshot};
+
+mod archive;
+pub mod episode;
+mod ratings;
+mod snapshot;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+fn fixture() -> Option<u16> {
+    #[cfg(debug_assertions)]
+    return std::env::var("MYMEDIA_MAPPING_FIXTURE_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok());
+    #[cfg(not(debug_assertions))]
+    None
+}
+
+async fn download(client: &Client, url: String, max: usize) -> Result<Vec<u8>> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|_| "release download failed")?;
+    let mut bytes = Vec::new();
+    while let Some(part) = response.chunk().await.map_err(|_| "release interrupted")? {
+        if bytes.len() + part.len() > max {
+            return Err("oversized snapshot");
+        }
+        bytes.extend_from_slice(&part);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/providers/mapping/tests.rs"]
+pub(crate) mod tests;

@@ -9,6 +9,7 @@ use serde_json::json;
 use std::pin::pin;
 
 #[cfg(test)]
+#[path = "../../../../../tests/unit/providers/providers/media/tvmaze/tests.rs"]
 mod tests;
 
 const NAME: &str = "TVmaze";

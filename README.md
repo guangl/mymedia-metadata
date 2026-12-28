@@ -5,9 +5,9 @@
 [![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-2767bc)](LICENSE)
 [![正式版](https://img.shields.io/github/v/release/guangl/mymedia-metadata)](https://github.com/guangl/mymedia-metadata/releases/latest)
 
-为电影、电视剧和番剧提供统一的搜索与详情接口。可以独立运行 HTTP 服务，集中管理来源密钥，也可以像[片屿](https://github.com/guangl/my-media)一样直接使用 [Rust 查询库](providers)。两种部署方式共用同一套来源实现，均无需数据库、FFmpeg 或媒体目录。
+为电影、电视剧和番剧提供统一的搜索与详情接口。可以独立运行 ConnectRPC 服务，集中管理来源密钥，也可以像[片屿](https://github.com/guangl/my-media)一样直接使用 [Rust 查询库](providers)。两种部署方式共用同一套来源实现，均无需数据库、FFmpeg 或媒体目录。
 
-[快速开始](#在本机运行) · [接入订阅](#接入订阅服务) · [HTTP 接口](#http-接口) · [验证](#验证)
+[快速开始](#在本机运行) · [接入订阅](#接入订阅服务) · [ConnectRPC 接口](#connectrpc-接口) · [验证](#验证)
 
 [完整手册](https://guangl.github.io/mymedia-metadata/) · [容器镜像](https://github.com/guangl/mymedia-metadata/pkgs/container/mymedia-metadata) · [离线下载](https://github.com/guangl/mymedia-metadata/releases/latest) · [发布与回退](https://guangl.github.io/mymedia-metadata/#release)
 
@@ -22,10 +22,13 @@
 | --- | --- |
 | TMDB、Bangumi、TVmaze、Wikidata 公开作品搜索、采集详情、关联来源查询、采集凭据验证 | 内置库或独立服务 |
 | 自动匹配、订阅预览用的作品候选与主要详情请求 | 同上，保留原始编号及字段供片屿复核 |
-| 片库语言策略、人物和角色、合集、部分季集与百科补充、海报下载、私有来源 | 片屿仍可直接访问相应来源 |
-| 路径、订阅候选缓存、字段锁、任务和重试、翻译、写库、导出 | 片屿 |
+| 模型消歧与字段补全 | 仅独立元数据服务。按需配置 `MYMEDIA_DEEPSEEK_API_KEY`、`MYMEDIA_DEEPSEEK_MODEL`。采集消歧也可使用自定义的 `MYMEDIA_METADATA_AI_URL`、`MYMEDIA_METADATA_AI_MODEL` 和可选的 `MYMEDIA_METADATA_AI_API_KEY` |
+| 人物和角色、合集、作品关系、季集列表与百科补充 | 查询库按业务请求访问来源、校验编号并整理结果 |
+| 私密媒体的番号识别、标题与简介选择、封面比较 | 片屿进程内的查询库。只向相应来源查询已识别的番号，不把文件名或路径发到独立服务 |
+| 片库语言策略、人物照片与封面保存、公开海报下载 | 片屿 |
+| 路径、订阅候选缓存、字段锁、任务和重试、调用翻译服务、写库、导出 | 片屿 |
 
-服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。订阅服务可通过环境变量接入。
+服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。查询库在内存中合并并发请求。片屿主服务负责数据库查询、缓存复用与保存，查询库和 AI 补全均不持有数据库读写接口。订阅服务可通过环境变量接入。
 
 ## 在本机运行
 
@@ -37,9 +40,9 @@ cargo build --locked
 MYMEDIA_BIND=127.0.0.1:8789 target/debug/mymedia-metadata
 ```
 
-启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只设置独立服务的地址，不要附加 `/v1`。修改后重启相应进程。
+启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只填写服务根地址。留空时片屿使用进程内的查询库。修改后重启相应进程。
 
-TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。在两个进程中分别配置相同的来源凭据，尤其是自动入库仍须在片屿端启用对应来源。网页中保存在数据库的凭据不会发给独立服务。采集页面的来源验证会检查选中的查询后端。
+TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。独立部署时在元数据服务设置来源凭据，在片屿端启用对应来源。网页中保存在数据库的凭据不会发给独立服务。采集页面的来源验证会检查选中的查询后端。
 
 ### 使用容器
 
@@ -52,7 +55,7 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
   mymedia-metadata:local
 ```
 
-在另一个终端执行 `curl -i http://127.0.0.1:8789/health`，成功时返回 204。带令牌的查询示例见 [HTTP 接口](#http-接口)。
+在另一个终端执行 `curl -i http://127.0.0.1:8789/health`，成功时返回 204。带令牌的查询示例见 [ConnectRPC 接口](#connectrpc-接口)。
 
 ## 接入订阅服务
 
@@ -60,46 +63,64 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
 
 电影默认查 Wikidata，电视剧默认查 TVmaze。要优先使用 TMDB，在元数据服务配置 `MYMEDIA_TMDB_API_KEY`，在订阅服务设置 `MYMEDIA_METADATA_TMDB=1`，即可移除订阅侧的 `TMDB_API_KEY`。为兼容现有配置，保留旧密钥也会选用 TMDB，密钥不会发送给元数据服务。已订阅的人物和作品仍按原来源编号查询。
 
-电影和电视剧检索共用 `/v1/search`，返回原名、编号、年份和海报。公开人物、作品关系、季集、中文别名核对、Bangumi 检索与周历走 `/v1/subscriptions`。订阅规则、分季判断、私有来源、资源检索与交付留在订阅进程。配置了服务地址而请求失败时，不会绕过服务直连该公开来源。清空地址并重启可恢复独立直连模式。
+电影和电视剧检索共用 `Search`，返回原名、编号、年份和海报。公开人物、作品关系、季集、中文别名核对、Bangumi 检索与周历走 `Subscription`。订阅规则、分季判断、私有来源、资源检索与交付留在订阅进程。配置了服务地址而请求失败时，不会绕过服务直连该公开来源。清空地址并重启可恢复独立直连模式。
 
-## HTTP 接口
+## ConnectRPC 接口
 
-`GET /health` 返回 204，仅检查进程是否可用。业务请求均为 POST，使用 JSON 和 `Authorization: Bearer <令牌>`。请求体最多 4 KiB，同一实例最多同时处理 8 个请求，单次处理上限 60 秒。无效令牌返回 401，繁忙返回 429。命中来源限流、找不到结果等情况也可能出现在搜索的 notes 或详情的 sources 中。
+[Protobuf 定义](src/rpc.proto) 中的 `mymedia.metadata.v1.MetadataService` 提供一元 RPC。已知作品编号时直接调用一次 `Lookup`。需要人物、合集、关联作品或节目表时调用一次 `Resolve`。服务负责上游请求、字段映射和结果合并，调用者负责存储与错误处理。
+
+| 方法 | 请求和响应 |
+| --- | --- |
+| `Artwork` | 传公开图片的 HTTPS 地址 `address`。封面使用 `cover: true`，其他导出图片省略该字段。服务检查来源、每次跳转和图片格式，返回最多 12 MiB 的 `image` 字节。私密来源的图片保留在本机获取。 |
+| `Lookup` | 传 `provider`、`id`、`language` 和 `movie`。剧集可同时给出数字 `season`、`episode`，另可指定 `group` 和 `batch`。需要补全时，改传 `evidenceJson`、`missing` 和 `language`。解析响应中的 `fieldsJson` 获取结果。 |
+| `Resolve` | 传 `provider`、`kind`（movie、tv、person 或 character）、`language`、`batch` 和 `actionJson`。后者是[业务操作](providers/src/source/remote.rs)序列化后的 JSON 字符串。跨来源消歧时，改传 `candidatesJson`、`kind`（movie 或 tv）和隔离缓存的 `cacheScope`。响应中的 `resultJson` 包含此次操作的结果。 |
+| `Search` | 按 `kind`（movie 或 series）、`query` 和 `language` 检索，可选 `provider`。解析 `resultJson` 获取 `candidates` 和 `notes`。设置 `selectMatch` 可同时匹配，可选 `year`。`selected` 从 0 开始，缺省时留待复核。手动模型推荐使用 `manual`，无需事先调用 `Validate`。 |
+| `Details` | 按 `kind`、`provider`、`id` 和 `language` 获取带字段出处和来源状态的记录，见 `resultJson`。 |
+| `Segments` | 提供公开剧集编号（`imdb`、`tmdb`、`tvdb` 至少一项）、`season`、`episode` 和秒数 `duration`，获得合并后的片头片尾区间及来源数。 |
+| `Subscription` | `queryJson` 采用[订阅查询](providers/src/subscriptions.rs)格式，只允许预定义的读取操作。 |
+| `Validate` | 验证 `provider` 为 tmdb 或 bangumi 的来源凭据。成功时返回空消息。单独传 `checkMatching: true` 可通过 `matchingConfigured` 查询匹配功能是否可用。 |
+| `Document` | 根据 `provider`、`movie`、`language` 和 [`operationJson`](providers/src/document.rs) 读取指定来源资料，供身份复核。 |
+
+独立服务要求 Bearer 令牌。片屿使用二进制 Protobuf。下面用 Connect 的 JSON 编码调试同一组方法。字段名按 Protobuf JSON 映射书写，`jq` 负责解析响应里的 JSON 字符串。
 
 ```sh
-curl -fsS http://127.0.0.1:8789/health
-curl -fsS http://127.0.0.1:8789/v1/search \
-  -H "Authorization: Bearer $MYMEDIA_METADATA_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"kind":"series","provider":"tvmaze","language":"zh-CN","query":"Dark"}'
-curl -fsS http://127.0.0.1:8789/v1/details \
-  -H "Authorization: Bearer $MYMEDIA_METADATA_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"kind":"series","provider":"tvmaze","language":"zh-CN","id":"17861"}'
+rpc() {
+  curl --fail-with-body -sS "http://127.0.0.1:8789/mymedia.metadata.v1.MetadataService/$1" \
+    -H "Authorization: Bearer $MYMEDIA_METADATA_TOKEN" \
+    -H 'Connect-Protocol-Version: 1' -H 'Content-Type: application/json' --data "$2"
+}
+
+rpc Lookup '{"provider":"tvmaze","id":"17861","language":"zh-CN","movie":false}' \
+  | jq '.fieldsJson | fromjson'
+
+rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,"actionJson":"{\"Auxiliary\":{\"Relations\":{\"id\":\"12\"}}}"}' \
+  | jq '.resultJson | fromjson'
 ```
 
-| 接口 | 输入和结果 |
-| --- | --- |
-| `/v1/search` | kind 为 movie 或 series，query 为片名，language 为语言标签。可省略 provider 进行多来源查询。返回 candidates 和 notes |
-| `/v1/details` | kind、provider、language 和来源编号 id 字符串。返回 record，含 work_id、fields、field_sources、sources 和 schema_version |
-| `/v1/subscriptions` | 按 [Query](providers/src/subscriptions.rs) 指定 op 和参数。只允许预定义的读取操作，不接受 URL 或密钥 |
-| `/v1/validate` | provider 为 tmdb 或 bangumi。验证成功返回 JSON null |
-| `/v1/search/document`、`/v1/work/document` | 片屿自动匹配专用的[结构化请求](providers/src/document.rs)，保留来源响应中的原始证据，供片库校验版本和身份 |
-
-来源名为 tmdb、bangumi、tvmaze 或 wikidata。TVmaze 只用于剧集。Wikidata 编号需保留 Q 前缀。接入其他程序时优先使用 search 和 details。
+来源名为 tmdb、bangumi、tvmaze 或 wikidata。TVmaze 只用于剧集。编号使用字符串，Wikidata 保留 Q 前缀。请求体上限为 4 KiB，`Resolve` 可接收 64 KiB。并发上限为 8，单次处理最多 60 秒。令牌无效返回 401，过载返回 429。来源限流或找不到条目时请同时查看查询结果中的 `notes` 或 `sources`。
 
 ## 源码导览
 
 | 位置 | 职责 |
 | --- | --- |
-| [进程入口](src/main.rs) 与 [HTTP 路由](src/http.rs) | 监听、鉴权、请求限制与关闭 |
+| [进程入口](src/main.rs) 与 [RPC 服务](src/http.rs) | 监听、鉴权、请求限制与关闭 |
 | [共享查询库](providers/src/lib.rs) | 来源选择、搜索、详情与结果合并 |
+| [导出图片](providers/src/assets/) | 按来源选择封面、背景、剧照与人员照片，识别职务并去重。私密来源的图片只由进程内查询库下载。 |
+| [单次详情查询](providers/src/source/detail/mod.rs) | 作品、季集与来源特有字段 |
+| [自动采集](providers/src/selection.rs)和[来源合并](providers/src/matching.rs) | 优先核实已绑定的作品，再按固定顺序合并补充字段 |
+| [手工采集](providers/src/harvest.rs)、[AI 匹配](providers/src/ai/)和[本地化](providers/src/localization/) | 查找候选、核对年份、匹配消歧与语言检查。仅独立元数据服务读取模型地址和密钥，内置查询库不启用模型客户端 |
+| [候选消歧与字段补全](providers/src/resolution.rs) | `Search` 可返回选中序号，`Resolve` 在给定候选中匹配，`Lookup` 根据来源证据补全缺失字段。模型配置留在服务端 |
+| [业务查询](providers/src/source/mod.rs) | 人物、关系、合集、节目表和百科补充 |
+| [私密媒体](providers/src/av/) | 本地识别番号、采集与封面选择，由调用方存储封面 |
+| [分集映射](providers/src/mapping/episode.rs) | 核对 TVDB 旁挂文件、TMDB 季集和 Bangumi 播出日期，合并分集资料 |
+| [片头片尾](providers/src/segments/) | 查询 IntroDB 与 TheIntroDB，核对季集、合并时间范围并判断本地证据是否一致 |
 | [订阅查询](providers/src/subscriptions.rs) | 作品关系、人物与季集等只读操作 |
+| [单元测试](tests/unit/) | 服务入口与来源查询库 |
 | [契约测试](tests/contract.py) | 在本机模拟来源并验证服务响应 |
 
 ## 验证
 
-使用 `cargo test --locked --workspace` 运行 Rust 单元测试。HTTP 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
+使用 `cargo test --locked --workspace` 运行 Rust 单元测试。ConnectRPC 回归使用调试版本地进程与模拟上游，不需要真实来源凭据。
 
 安装 jq、Python 3、cargo-llvm-cov 0.8.7 和带 llvm-tools-preview 的 nightly-2026-12-20，在服务根目录运行 `bash ci/coverage.sh`。独立仓库和片屿 CI 都调用这个脚本。
 
@@ -107,6 +128,6 @@ curl -fsS http://127.0.0.1:8789/v1/details \
 
 脚本还用 LCOV 的 DA 记录核对源码行，按 LLVM JSON 的文件和起止行列汇总分支的真假结果，并核对函数覆盖率。[登记场景](ci/scenarios.json) 必须全部有成功记录。任一项缺失或未命中都会使验收失败。原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。
 
-覆盖率构建用 `service-tests` 将实际服务入口和 HTTP 路由编入查询库的测试程序。同一份插桩代码分别在单元测试和 HTTP 子进程中运行，避免重复编译的查询库产生多份实例计数。常规构建不启用这个测试入口。脚本还单独构建稳定版 Rust 调试二进制，使用相同的本地模拟来源执行 [HTTP 契约测试](tests/contract.py)。两次契约测试都必须通过。
+覆盖率构建用 `service-tests` 将实际服务入口和 RPC 实现编入查询库的测试程序。同一份插桩代码分别在单元测试和服务子进程中运行，避免重复编译的查询库产生多份实例计数。常规构建不启用这个测试入口。脚本还单独构建稳定版 Rust 调试二进制，使用相同的本地模拟来源执行 [ConnectRPC 契约测试](tests/contract.py)。两次契约测试都必须通过。
 
 [文档站](docs/)由 [Pages 工作流](.github/workflows/pages.yml)验证并发布。修改后运行 `python3 tests/check_site.py` 和 `node --check docs/site.js`。

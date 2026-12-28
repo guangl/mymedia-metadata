@@ -579,4 +579,5 @@ fn languages(entity: &Value, related: &Value) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/unit/providers/providers/media/wikidata/tests.rs"]
 mod tests;

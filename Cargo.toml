@@ -29,8 +29,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+connectrpc = { version = "0.10.0", default-features = false, features = ["axum", "json"] }
+serde = { version = "1", features = ["derive"] }
 axum.workspace = true
-metadata-providers = { path = "providers" }
+metadata-providers = { path = "providers", features = ["models"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing-subscriber.workspace = true
 

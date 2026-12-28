@@ -1,6 +1,7 @@
 """Exercise a real debug binary against loopback-only upstreams."""
 
 import argparse
+import base64
 import concurrent.futures
 import json
 import os
@@ -65,6 +66,11 @@ def subject(uid):
     }
 
 
+PIXEL = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
 class Source(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -86,6 +92,60 @@ class Source(BaseHTTPRequestHandler):
         path = url.path
         params = {k: v[0] for k, v in parse_qs(url.query).items()}
         key = path.rsplit("/", 1)[-1]
+        if path in ("/api.introdb.app/segments", "/api.theintrodb.org/v4/media"):
+            assert "Authorization" not in self.headers
+            assert params["season"] == "1"
+            episode = int(params["episode"])
+            if episode == 15:
+                return self.answer(503)
+            if episode in (12, 13, 14):
+                # Wrong identity, wrong season and wrong episode must each be rejected.
+                return self.answer(200, {
+                    "imdb_id": "tt0000000" if episode == 12 else "tt1234567",
+                    "type": "movie" if episode == 12 else "tv",
+                    "season": 2 if episode == 13 else 1,
+                    "episode": 1 if episode == 14 else episode,
+                })
+            assert episode == 11
+            if path.endswith("/segments"):
+                assert params["imdb_id"] == "tt1234567"
+                return self.answer(200, {
+                    "imdb_id": "tt1234567", "season": 1, "episode": 11, "is_movie": False,
+                    "intro": {"start_ms": 15000, "end_ms": 105000},
+                })
+            assert params["duration_ms"] == "1420032"
+            assert (params.get("tmdb_id") == "44" or params.get("imdb_id") == "tt1234567"
+                    or params.get("tvdb_id") == "77")
+            return self.answer(200, {
+                "type": "tv", "season": 1, "episode": 11, "tvdb_id": 77,
+                "intro": [{"start_ms": 16000, "end_ms": 106000}],
+            })
+        if path.startswith("/images/"):
+            assert "Authorization" not in self.headers
+            if key == "redirect.jpg":
+                return self.answer(302, Location="/t/p/w500/cover.png")
+            if key == "external.jpg":
+                return self.answer(302, Location="https://other.test/cover.png")
+            if key == "broken.jpg":
+                return self.answer(200, b"<html>not an image")
+            if key == "loop.jpg":
+                return self.answer(302, Location="/loop.jpg")
+            if key == "large.jpg":
+                return self.answer(200, PIXEL + bytes(12 * 1024 * 1024))
+            if path in ("/images/t/p/w500/cover.png", "/images/w500/cover.png"):
+                return self.answer(200, PIXEL, Content_Type="image/png")
+            return self.answer(404)
+        if path == "/tmdb/person/23":
+            assert params["append_to_response"] == "combined_credits"
+            return self.answer(200, {"id": 23, "name": "Lin", "combined_credits": {"cast": [], "crew": []}})
+        if path == "/tmdb/tv/12":
+            return self.answer(200, {"id": 12, "name": "Orbit", "seasons": [
+                {"season_number": 2, "name": "Second", "poster_path": "/season.jpg"}
+            ]})
+        if path == "/tmdb/tv/12/season/2/episode/7":
+            return self.answer(200, {"season_number": 2, "episode_number": 7, "name": "Journey"})
+        if path == "/tmdb/tv/12/season/2/episode/8":
+            return self.answer(200, {"season_number": 2, "episode_number": 7, "name": "Wrong"})
         if path == "/tvmaze/shows/99":
             return self.answer(301, Location="https://api.tvmaze.com/shows/5")
         if path == "/tvmaze/lookup/shows":
@@ -106,6 +166,10 @@ class Source(BaseHTTPRequestHandler):
                 return self.answer(200, b"{}", Content_Length="50")
             if q == "huge":
                 return self.answer(200, b"x" * 8388609)
+            if q in ("401", "403", "503"):
+                return self.answer(int(q), b"secret")
+            if q == "bad-json":
+                return self.answer(200, b"secret")
             if q == "busy":
                 return self.answer(429, b"secret", Retry_After="5")
             if q == "missing":
@@ -145,7 +209,7 @@ class Source(BaseHTTPRequestHandler):
                             "original_title": "Orbit",
                             "first_air_date": "2024-01-01",
                         }
-                        for i in (7, 8)
+                        for i in ((7,) if term == "轨道" else (7, 8))
                     ]
                 },
             )
@@ -345,11 +409,21 @@ class Source(BaseHTTPRequestHandler):
 
 
 def call(action, body, status=200, *, token="internal"):
+    method = action.capitalize()
+    payload = body
+    if action == "subscriptions":
+        method = "Subscription"
+        payload = {"queryJson": json.dumps(body)}
+    elif action.endswith("/document"):
+        method = "Document"
+        payload = dict(body)
+        payload["operationJson"] = json.dumps(payload.pop("operation"))
     req = Request(
-        address + "/v1/" + action,
-        json.dumps(body).encode(),
+        address + "/mymedia.metadata.v1.MetadataService/" + method,
+        json.dumps(payload).encode(),
         headers={
             "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
             "Authorization": "Bearer " + token,
         },
     )
@@ -366,7 +440,33 @@ def call(action, body, status=200, *, token="internal"):
             assert b"secret" not in data
             return
         assert response.headers["Cache-Control"] == "no-store"
-        return json.loads(data)
+        result = json.loads(data)
+        if method == "Search" and body.get("selectMatch"):
+            expected = 0 if body["query"] == "轨道" else None
+            assert result.get("selected") == expected, result
+        if method == "Segments":
+            return result
+        if method == "Artwork":
+            return base64.b64decode(result["image"])
+        if method != "Validate":
+            return json.loads(result["fieldsJson" if method == "Lookup" else "resultJson"])
+
+
+def segments():
+    query = dict(season=1, episode=11, duration=1420.032)
+    result = call("segments", dict(query, imdb="tt1234567", tmdb="44", tvdb="77"))
+    assert result == {"sources": 2, "segments": [
+        {"kind": "op", "start": 16.0, "end": 105.0, "source": "community"}
+    ]}, result
+    assert call("segments", dict(query, tvdb="77"))["segments"][0]["source"] == "theintrodb"
+    assert call("segments", dict(query, imdb="tt1234567", tvdb="99"))["sources"] == 1
+    assert call("segments", dict(query, imdb="tt1234567"))["sources"] == 2
+    for episode in (12, 13, 14, 15):
+        rejected = call("segments", dict(query, episode=episode, imdb="tt1234567"))
+        assert not rejected.get("segments") and not rejected.get("sources"), rejected
+    call("segments", dict(query, imdb="private"), 400)
+    call("segments", query, 400)
+    print("SCENARIO segments.lookup")
 
 
 def subscriptions():
@@ -414,7 +514,7 @@ def subscriptions():
     assert sub("bangumi_related", id=11)["path"] == "/bangumi/v0/subjects/11/subjects"
     assert sub("bangumi_calendar")["path"] == "/bangumi/calendar"
     assert sub("maze_lookup", imdb="tt1234567") == {"id": 5}
-    sub("maze_lookup", 422, imdb="tt1234568")
+    sub("maze_lookup", 400, imdb="tt1234568")
     for imdb in ("tt1", "tt123456a", "123"):
         sub("maze_lookup", 400, imdb=imdb)
     for ids in ([], ["Q1"] * 13, ["wrong"]):
@@ -423,16 +523,20 @@ def subscriptions():
         sub("tmdb_credit", 400, id=key)
     sub("wiki_credits", 400, id="Q0", director=False)
     sub("bangumi_search", 400, query="..")
-    sub("maze_people", 422, query="A", url="https://other")
-    sub("unknown", 422)
+    sub("maze_people", 400, query="A", url="https://other")
+    sub("unknown", 400)
     print("SCENARIO subscriptions.operations")
     for q, status in [
-        ("disconnect", 502),
-        ("truncated", 502),
-        ("huge", 413),
+        ("disconnect", 503),
+        ("truncated", 503),
+        ("huge", 429),
         ("busy", 429),
+        ("401", 401),
+        ("403", 403),
+        ("503", 503),
+        ("bad-json", 500),
         ("missing", 404),
-        ("redirect", 422),
+        ("redirect", 400),
     ]:
         sub("maze_people", status, query=q)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -451,9 +555,43 @@ def catalogues():
         return {"kind": kind, "provider": provider, "language": "zh-CN"}
 
     call("search", {}, 401, token="wrong")
+    lookup = dict(provider="tmdb", id="12", language="en", season=2, episode=7)
+    fields = call("lookup", lookup)
+    assert fields["title"] == "Orbit" and fields["seasonTitle"] == "Second"
+    assert fields["episodeTitle"] == "Journey" and fields["poster"].endswith("/season.jpg")
+    call("lookup", dict(lookup, episode=8), 400)
+    call("lookup", dict(lookup, id="../12"), 400)
+    call("lookup", dict(lookup, group="../invalid"), 400)
+    profile = dict(provider="tmdb", kind="person", language="zh-CN")
+    action = json.dumps({"Profiles": {"Person": "23"}})
+    person = call("resolve", dict(profile, actionJson=action))
+    assert person["name"] == "Lin" and person["id"] == "23" and person["works"] == []
+    call("resolve", dict(profile, actionJson="not json"), 400)
+    call("details", dict(query("unknown"), id="23"), 400)
+    call("validate", {"provider": "unknown"}, 400)
+    call("document", {"provider": "unknown", "operationJson": "{}"}, 400)
+    call("document", {"provider": "tmdb", "operationJson": "bad"}, 400)
+    call("work/document", dict(provider="tmdb", language="en", movie=True,
+                               operation={"work": {"id": "../3", "basic": True}}), 400)
+    print("SCENARIO catalogue.lookup")
+    origin = "https://image.tmdb.org/t/p/w500/"
+    assert call("artwork", dict(address=origin + "cover.png", cover=True)) == PIXEL
+    assert call("artwork", dict(address=origin + "redirect.jpg")) == PIXEL
+    call("artwork", dict(address=origin + "cover.png"), 401, token="other")
+    for name in ("broken.jpg", "large.jpg", "external.jpg", "missing.png", "loop.jpg"):
+        call("artwork", dict(address=origin + name), 404)
+    for bad in [
+        "https://other.test/t/p/w500/cover.png",
+        "https://user@image.tmdb.org/t/p/w500/cover.png",
+        "http://image.tmdb.org/t/p/w500/cover.png",
+        "https://pics.dmm.co.jp/t/p/w500/cover.png",
+        "https://image.tmdb.org/" + "x" * 3072,
+    ]:
+        call("artwork", dict(address=bad), 404)
+    print("SCENARIO catalogue.artwork")
     for provider in ("tmdb", "bangumi"):
         assert call("validate", {"provider": provider}) is None
-    call("validate", {"provider": "tvmaze"}, 422)
+    call("validate", {"provider": "tvmaze"}, 400)
     for provider, uid in [
         ("tvmaze", "5"),
         ("wikidata", "Q8"),
@@ -507,10 +645,10 @@ def catalogues():
         ]
         == "partial"
     )
-    call("details", dict(query("wikidata", "movie"), id="Q8"), 422)
-    call("details", dict(query("tvmaze", "movie"), id="5"), 422)
+    call("details", dict(query("wikidata", "movie"), id="Q8"), 400)
+    call("details", dict(query("tvmaze", "movie"), id="5"), 400)
     for title in ("", "!", "x" * 161):
-        call("search", dict(query("tmdb"), query=title), 422)
+        call("search", dict(query("tmdb"), query=title), 400)
     for title in ("401", "403", "404", "429", "500", "400", "loop", "huge", "invalid"):
         result = call("search", dict(query("tmdb"), query=title))
         assert result["notes"] and not result["candidates"]
@@ -535,7 +673,7 @@ def catalogues():
             "movie": False,
             "operation": {"work": {"id": "99", "basic": True}},
         },
-        422,
+        400,
     )
     for provider, term in (
         ("tmdb", "tmdb:7"),
@@ -547,7 +685,7 @@ def catalogues():
         assert result["candidates"][0]["provider"] == provider
     assert not call("search", dict(query("wikidata"), query="Empty"))["candidates"]
     assert call("search", dict(query("wikidata"), query="Q13"))["notes"]
-    call("details", dict(query("wikidata"), id="Q13"), 422)
+    call("details", dict(query("wikidata"), id="Q13"), 400)
     partial = call("search", dict(query("wikidata"), query="Partial"))
     assert [c["id"] for c in partial["candidates"]] == ["Q10", "Q11", "Q12"], partial
     assert partial["notes"]
@@ -594,6 +732,8 @@ if __name__ == "__main__":
             MYMEDIA_BANGUMI_TOKEN="fixture",
             NO_PROXY="127.0.0.1",
         )
+        for key in ("MYMEDIA_DEEPSEEK_API_KEY", "MYMEDIA_METADATA_AI_URL"):
+            env.pop(key, None)
         # Run the same provider library in both configurations. A fresh process
         # keeps fixture routing isolated from concurrent tests and the HTTP server.
         if args.harness:
@@ -627,6 +767,24 @@ if __name__ == "__main__":
         ) as process:
             try:
                 address = "http://" + process.stderr.readline().strip().split()[-1]
+                assert call("validate", {"checkMatching": True}) is None
+                call("resolve", dict(candidatesJson="bad"), 400)
+                candidates = dict(title="Orbit", year="2024", sources=[])
+                call("resolve", dict(candidatesJson=json.dumps(candidates), kind="private"), 400)
+                call("resolve", dict(candidatesJson=json.dumps(dict(candidates,title="dir/name")),kind="tv"), 400)
+                assert call("resolve", dict(candidatesJson=json.dumps(candidates),kind="tv")) is None
+                for evidence in ("bad", "[]", "{}"):
+                    call("lookup", dict(evidenceJson=evidence), 400)
+                assert call("lookup", dict(evidenceJson="{}", missing=["tags"],language="en")) is None
+                options = dict(kind="series",provider="tmdb",query="Orbit",language="en",selectMatch=True)
+                ranked = call("search", dict(options, year=2024))
+                assert ranked["candidates"][0]["id"] == "7"
+                call("search", dict(options, query="轨道", year=2024))
+                call("search", dict(options, query="轨道", manual=True), 400)
+                call("search", dict(options, kind="unknown"), 400)
+                call("search", dict(options, year=100000), 400)
+                print("SCENARIO catalogue.selection")
+                segments()
                 subscriptions()
                 catalogues()
             finally:

@@ -32,7 +32,21 @@ async fn authenticates_before_parsing_and_rejects_private_queries() {
             .status(),
         204
     );
-    let search = || http.post(format!("{address}/v1/search"));
+    assert_eq!(
+        http.post(format!("{address}/v1/search"))
+            .bearer_auth("local-test")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let search = || {
+        http.post(format!(
+            "{address}/mymedia.metadata.v1.MetadataService/Search"
+        ))
+        .header("connect-protocol-version", "1")
+    };
     assert_eq!(search().send().await.unwrap().status(), 401);
     for value in [
         json!({"kind":"av","language":"zh-CN","query":"test"}),
@@ -46,7 +60,7 @@ async fn authenticates_before_parsing_and_rejects_private_queries() {
                 .await
                 .unwrap()
                 .status(),
-            422
+            400
         );
     }
     assert_eq!(
@@ -57,7 +71,7 @@ async fn authenticates_before_parsing_and_rejects_private_queries() {
             .await
             .unwrap()
             .status(),
-        413
+        429
     );
     let remote = Backend::Remote(Endpoint::new(&address, "local-test").unwrap());
     let results = remote

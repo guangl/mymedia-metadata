@@ -47,15 +47,15 @@ run_tests() {
 
 report() {
   cargo llvm-cov report -p metadata-providers -p mymedia-metadata --lcov --output-path coverage/llvm.lcov \
-    --ignore-filename-regex '(/tests/|/tests\.rs$)'
+    --ignore-filename-regex '/tests/'
   cargo llvm-cov report -p metadata-providers -p mymedia-metadata --json --output-path coverage/llvm.json \
-    --ignore-filename-regex '(/tests/|/tests\.rs$)'
+    --ignore-filename-regex '/tests/'
 }
 
 case "${1:-all}" in
   build) build_tests ;;
   run) run_tests ;;
   report) report ;;
-  all) python3 ci/test_check_coverage.py; build_tests; run_tests; report; python3 ci/check_coverage.py ;;
+  all) python3 -m unittest discover -s tests -p test_check_coverage.py; build_tests; run_tests; report; python3 ci/check_coverage.py ;;
   *) echo '请选择 build、run、report，或不传参数执行全部检查。' >&2; exit 1 ;;
 esac

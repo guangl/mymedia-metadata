@@ -86,4 +86,5 @@ fn store(bucket: &mut VecDeque<Entry>, key: blake3::Hash, text: &Option<String>)
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/providers/reuse/tests.rs"]
 mod tests;

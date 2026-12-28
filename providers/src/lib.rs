@@ -11,17 +11,34 @@ use std::time::Duration;
 #[cfg(all(test, feature = "service-tests"))]
 extern crate self as metadata_providers;
 
+connectrpc::include_generated!();
+
+#[cfg(any(test, feature = "models"))]
+mod ai;
 pub mod api;
+pub mod artwork;
+pub mod assets;
+pub mod av;
 pub mod collect;
 pub mod diagnostics;
 pub mod document;
+pub mod fields;
+pub mod harvest;
+pub mod localization;
+pub mod mapping;
+pub mod matching;
 pub mod providers;
+pub mod resolution;
 pub mod reuse;
+pub mod segments;
+pub mod selection;
 #[cfg(all(test, feature = "service-tests"))]
 #[path = "../../src/main.rs"]
 mod service;
+pub mod source;
 pub mod subscriptions;
 #[cfg(test)]
+#[path = "../../tests/unit/providers/tests.rs"]
 mod tests;
 
 pub struct Catalog {
@@ -32,6 +49,21 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    pub fn from_environment() -> reqwest::Result<Self> {
+        Self::new(
+            &MediaProvider::Tmdb.managed_key().unwrap_or_default(),
+            &MediaProvider::Bangumi.managed_key().unwrap_or_default(),
+        )
+    }
+
+    pub fn with_credentials(client: Client, key: impl Fn(MediaProvider) -> String) -> Self {
+        Self::with_client(
+            client,
+            &key(MediaProvider::Tmdb),
+            &key(MediaProvider::Bangumi),
+        )
+    }
+
     pub fn new(tmdb: &str, bangumi: &str) -> reqwest::Result<Self> {
         Client::builder()
             .user_agent("MyMedia/0.1 (home media library)")
@@ -52,7 +84,13 @@ impl Catalog {
         }
     }
     pub fn document(&self, q: &document::Document) -> Option<reqwest::RequestBuilder> {
-        let key = match q.provider {
+        let key = self.key(q.provider)?;
+        let base = self.provider_base(q.provider);
+        q.request(&self.client, &base, if base == q.base() { key } else { "" })
+    }
+
+    fn key(&self, provider: MediaProvider) -> Option<&str> {
+        Some(match provider {
             MediaProvider::Tmdb => self.tmdb.as_ref()?.credential.as_str(),
             MediaProvider::Bangumi => self
                 .bangumi
@@ -61,9 +99,7 @@ impl Catalog {
                 .and_then(|h| h.to_str().ok()?.strip_prefix("Bearer "))
                 .unwrap_or(""),
             _ => "",
-        };
-        let base = self.provider_base(q.provider);
-        q.request(&self.client, &base, if base == q.base() { key } else { "" })
+        })
     }
 
     fn provider_base(&self, provider: MediaProvider) -> String {

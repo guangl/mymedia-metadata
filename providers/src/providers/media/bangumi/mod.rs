@@ -167,4 +167,5 @@ impl Bangumi {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/unit/providers/providers/media/bangumi/tests.rs"]
 mod tests;

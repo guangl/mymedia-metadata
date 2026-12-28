@@ -1,0 +1,86 @@
+syntax = "proto3";
+package mymedia.metadata.v1;
+
+service MetadataService {
+  rpc Artwork(ArtworkRequest) returns (ArtworkResponse);
+  rpc Resolve(ResolveRequest) returns (ResolveResponse);
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+  rpc Search(SearchRequest) returns (SearchResponse);
+  rpc Details(DetailsRequest) returns (DetailsResponse);
+  rpc Validate(ValidateRequest) returns (ValidateResponse);
+  rpc Document(DocumentRequest) returns (DocumentResponse);
+  rpc Segments(SegmentsRequest) returns (SegmentsResponse);
+  rpc Subscription(SubscriptionRequest) returns (SubscriptionResponse);
+}
+message LookupRequest {
+  string provider = 1;
+  string id = 2;
+  string language = 3;
+  bool movie = 4;
+  optional uint32 season = 5;
+  optional uint32 episode = 6;
+  string group = 7;
+  bool batch = 8;
+  bool refresh = 9;
+  string cache_scope = 10;
+  optional string evidence_json = 11;
+  repeated string missing = 12;
+}
+message LookupResponse { string fields_json = 1; }
+message SearchRequest {
+  string kind = 1;
+  string query = 2;
+  optional string provider = 3;
+  string language = 4;
+  bool select_match = 5;
+  bool manual = 6;
+  optional uint32 year = 7;
+}
+message SearchResponse { string result_json = 1; optional uint32 selected = 2; }
+message DetailsRequest { string kind = 1; string provider = 2; string id = 3; string language = 4; }
+message DetailsResponse { string result_json = 1; }
+message ValidateRequest { string provider = 1; bool check_matching = 2; }
+message ValidateResponse { bool matching_configured = 1; }
+message DocumentRequest {
+  string provider = 1;
+  bool movie = 2;
+  string language = 3;
+  string operation_json = 4;
+}
+message DocumentResponse { string result_json = 1; }
+message SubscriptionRequest { string query_json = 1; }
+message SubscriptionResponse { string result_json = 1; }
+message ResolveRequest {
+  string provider = 1;
+  string language = 2;
+  string kind = 3;
+  bool batch = 4;
+  string action_json = 5;
+  bool refresh = 6;
+  string cache_scope = 7;
+  optional string candidates_json = 8;
+}
+message ResolveResponse { string result_json = 1; }
+message ArtworkRequest {
+  string address = 1;
+  bool cover = 2;
+}
+message ArtworkResponse { bytes image = 1; }
+message SegmentsRequest {
+  string imdb = 1;
+  string tmdb = 2;
+  string tvdb = 3;
+  uint32 season = 4;
+  uint32 episode = 5;
+  double duration = 6;
+}
+message Segment {
+  string kind = 1;
+  double start = 2;
+  double end = 3;
+  string source = 4;
+}
+message SegmentsResponse {
+  repeated Segment segments = 1;
+  uint32 sources = 2;
+}

@@ -580,4 +580,5 @@ fn fields(kind: MediaKind, id: u32, data: &Value, language: &str) -> Fields {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/unit/providers/providers/media/tmdb/tests.rs"]
 mod tests;

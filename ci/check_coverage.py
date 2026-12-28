@@ -46,7 +46,6 @@ def measure(root, report, lcov):
         p.resolve()
         for base in ("src", "providers/src")
         for p in (root / base).rglob("*.rs")
-        if p.name != "tests.rs"
     }
     files = {Path(f["filename"]).resolve(): f for f in report["files"]}
     lines = source_lines(lcov)

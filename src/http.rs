@@ -1,19 +1,27 @@
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, Request, State},
+    Router,
+    extract::{Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
+};
+use connectrpc::{ConnectError, RequestContext, Response as Reply, ServiceRequest, ServiceResult};
+use metadata_providers::mymedia::metadata::v1::{
+    ArtworkRequest, ArtworkResponse, DetailsRequest, DetailsResponse, DocumentRequest,
+    DocumentResponse, LookupRequest, LookupResponse, MetadataService, ResolveRequest,
+    ResolveResponse, SearchRequest, SearchResponse, SegmentsRequest, SegmentsResponse,
+    SubscriptionRequest, SubscriptionResponse, ValidateRequest, ValidateResponse,
 };
 use metadata_providers::{
     Catalog,
-    api::{Details, Problem, Search, Validate},
+    api::{Details, Search, Validate},
+    artwork,
     document::Document,
-    subscriptions::Query,
+    subscriptions::Query as Subscription,
 };
 use reqwest::RequestBuilder;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
@@ -55,60 +63,215 @@ fn deadline_exceeded(_: tokio::time::error::Elapsed) -> Response {
     StatusCode::GATEWAY_TIMEOUT.into_response()
 }
 
-// Keep upstream status and retry vetoes, but never relay error bodies or redirects.
-async fn document(State(state): State<Shared>, Json(query): Json<Document>) -> Response {
-    relay(state.catalog.document(&query), None).await
-}
-
-async fn subscriptions(State(state): State<Shared>, Json(query): Json<Query>) -> Response {
-    relay(state.catalog.subscription(&query), Some(&query)).await
-}
-
-async fn relay(request: Option<RequestBuilder>, lookup: Option<&Query>) -> Response {
-    let Some(request) = request else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    let Ok(mut upstream) = request.send().await else {
-        return StatusCode::BAD_GATEWAY.into_response();
-    };
-    if !upstream.status().is_success() {
-        if upstream.status() == StatusCode::MOVED_PERMANENTLY
+async fn upstream(
+    request: RequestBuilder,
+    lookup: Option<&Subscription>,
+) -> Result<Value, ConnectError> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| ConnectError::unavailable("来源连接失败"))?;
+    let status = response.status();
+    if !status.is_success() {
+        if status == StatusCode::MOVED_PERMANENTLY
             && let Some(query) = lookup
-            && let Some(id) = upstream
+            && let Some(id) = response
                 .headers()
                 .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|value| query.lookup_id(value))
+                .and_then(|h| h.to_str().ok())
+                .and_then(|url| query.lookup_id(url))
         {
-            return Json(json!({"id": id})).into_response();
+            return Ok(json!({"id":id}));
         }
-        if upstream.status().is_redirection() {
-            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-        }
-        let mut failure = upstream.status().into_response();
-        if upstream.headers().contains_key(header::RETRY_AFTER) {
-            failure
-                .headers_mut()
+        let mut error = match status {
+            StatusCode::NOT_FOUND => ConnectError::not_found("未找到来源资料"),
+            StatusCode::UNAUTHORIZED => ConnectError::unauthenticated("来源拒绝授权"),
+            StatusCode::FORBIDDEN => ConnectError::permission_denied("来源拒绝访问"),
+            StatusCode::TOO_MANY_REQUESTS => ConnectError::resource_exhausted("来源限流"),
+            _ if status.is_server_error() => ConnectError::unavailable("来源暂不可用"),
+            _ => ConnectError::failed_precondition("来源拒绝请求"),
+        };
+        if response.headers().contains_key(header::RETRY_AFTER) {
+            error
+                .response_headers_mut()
                 .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
         }
-        return failure;
+        return Err(error);
     }
     let mut bytes = Vec::new();
-    loop {
-        match upstream.chunk().await {
-            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 8 * 1024 * 1024 => {
-                bytes.extend_from_slice(&chunk)
-            }
-            Ok(Some(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
-            Ok(None) => break,
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ConnectError::unavailable("来源响应中断"))?
+    {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err(ConnectError::resource_exhausted("来源响应过大"));
         }
+        bytes.extend_from_slice(&chunk);
     }
-    ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+    serde_json::from_slice(&bytes).map_err(|_| ConnectError::data_loss("来源返回的 JSON 无法解析"))
 }
 
-fn problem(error: String) -> (StatusCode, Json<Problem>) {
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(Problem { error }))
+fn invalid() -> ConnectError {
+    ConnectError::invalid_argument("无效的查询参数")
+}
+fn parse<T: serde::de::DeserializeOwned>(data: Value) -> Result<T, ConnectError> {
+    serde_json::from_value(data).map_err(|_| invalid())
+}
+
+#[allow(refining_impl_trait)]
+impl MetadataService for Service {
+    async fn artwork(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, ArtworkRequest>,
+    ) -> ServiceResult<ArtworkResponse> {
+        let request = r.to_owned_message();
+        let image = artwork::retrieve(&request.address, request.cover)
+            .await
+            .ok_or_else(|| ConnectError::not_found("无法获取来源图片"))?;
+        Reply::ok(ArtworkResponse {
+            image,
+            ..Default::default()
+        })
+    }
+
+    async fn resolve(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, ResolveRequest>,
+    ) -> ServiceResult<ResolveResponse> {
+        let data = self.catalog.resolve(r.to_owned_message()).await?;
+        Reply::ok(ResolveResponse {
+            result_json: data.to_string(),
+            ..Default::default()
+        })
+    }
+
+    async fn lookup(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, LookupRequest>,
+    ) -> ServiceResult<LookupResponse> {
+        let data = self.catalog.lookup(r.to_owned_message()).await?;
+        Reply::ok(LookupResponse {
+            fields_json: data.to_string(),
+            ..Default::default()
+        })
+    }
+
+    async fn search(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, SearchRequest>,
+    ) -> ServiceResult<SearchResponse> {
+        let request = r.to_owned_message();
+        let query: Search = parse(json!({
+            "kind": request.kind,
+            "query": request.query,
+            "language": request.language,
+            "provider": request.provider,
+        }))?;
+        let year = request
+            .year
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| invalid())?;
+        let (result, selected) = if request.select_match {
+            self.catalog.search_match(query, year, request.manual).await
+        } else {
+            self.catalog.search(query).await.map(|hits| (hits, None))
+        }
+        .map_err(ConnectError::failed_precondition)?;
+        Reply::ok(SearchResponse {
+            result_json: json!(result).to_string(),
+            selected: selected.map(|index| index as u32),
+            ..Default::default()
+        })
+    }
+
+    async fn details(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, DetailsRequest>,
+    ) -> ServiceResult<DetailsResponse> {
+        let q: Details = parse(json!(r.to_owned_message()))?;
+        let result = self
+            .catalog
+            .details(q)
+            .await
+            .map_err(ConnectError::failed_precondition)?;
+        Reply::ok(DetailsResponse {
+            result_json: json!(result).to_string(),
+            ..Default::default()
+        })
+    }
+
+    async fn validate(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, ValidateRequest>,
+    ) -> ServiceResult<ValidateResponse> {
+        let request = r.to_owned_message();
+        if request.check_matching {
+            return Reply::ok(ValidateResponse {
+                matching_configured: self.catalog.matching_configured(),
+                ..Default::default()
+            });
+        }
+        let q: Validate = parse(json!({"provider":request.provider}))?;
+        self.catalog
+            .validate(q.provider)
+            .await
+            .map_err(ConnectError::failed_precondition)?;
+        Reply::ok(ValidateResponse::default())
+    }
+
+    async fn document(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, DocumentRequest>,
+    ) -> ServiceResult<DocumentResponse> {
+        let v = r.to_owned_message();
+        let q = Document {
+            provider: parse(json!(v.provider))?,
+            movie: v.movie,
+            language: v.language,
+            operation: serde_json::from_str(&v.operation_json).map_err(|_| invalid())?,
+        };
+        let result = upstream(self.catalog.document(&q).ok_or_else(invalid)?, None).await?;
+        Reply::ok(DocumentResponse {
+            result_json: result.to_string(),
+            ..Default::default()
+        })
+    }
+
+    async fn segments(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, SegmentsRequest>,
+    ) -> ServiceResult<SegmentsResponse> {
+        let results = r
+            .to_owned_message()
+            .lookup(None)
+            .await
+            .ok_or_else(invalid)?;
+        Reply::ok(results)
+    }
+
+    async fn subscription(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, SubscriptionRequest>,
+    ) -> ServiceResult<SubscriptionResponse> {
+        let q: Subscription =
+            serde_json::from_str(&r.to_owned_message().query_json).map_err(|_| invalid())?;
+        let result = upstream(self.catalog.subscription(&q).ok_or_else(invalid)?, Some(&q)).await?;
+        Reply::ok(SubscriptionResponse {
+            result_json: result.to_string(),
+            ..Default::default()
+        })
+    }
 }
 
 pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static str> {
@@ -120,40 +283,31 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
         authorization: format!("Bearer {token}"),
         permits: Semaphore::new(8),
     });
+    let mut routes = connectrpc::Router::new().add_service(state.clone());
+    for method in [
+        "Artwork",
+        "Lookup",
+        "Search",
+        "Details",
+        "Validate",
+        "Document",
+        "Segments",
+        "Subscription",
+    ] {
+        let path = format!("/mymedia.metadata.v1.MetadataService/{method}");
+        routes = routes.with_route_limits(
+            &path,
+            connectrpc::Limits::default().with_max_request_body_size(4096),
+        );
+    }
+    let rpc = routes
+        .with_route_limits(
+            "/mymedia.metadata.v1.MetadataService/Resolve",
+            connectrpc::Limits::default().with_max_request_body_size(64 * 1024),
+        )
+        .into_axum_service();
     Ok(Router::new()
-        .route("/v1/subscriptions", post(subscriptions))
-        .route("/v1/search/document", post(document))
-        .route("/v1/work/document", post(document))
-        .route(
-            "/v1/search",
-            post(
-                |State(s): State<Shared>, Json(q): Json<Search>| async move {
-                    s.catalog.search(q).await.map(Json).map_err(problem)
-                },
-            ),
-        )
-        .route(
-            "/v1/details",
-            post(
-                |State(s): State<Shared>, Json(q): Json<Details>| async move {
-                    s.catalog.details(q).await.map(Json).map_err(problem)
-                },
-            ),
-        )
-        .route(
-            "/v1/validate",
-            post(
-                |State(s): State<Shared>, Json(q): Json<Validate>| async move {
-                    s.catalog
-                        .validate(q.provider)
-                        .await
-                        .map(Json)
-                        .map_err(problem)
-                },
-            ),
-        )
-        .layer(DefaultBodyLimit::max(4096))
-        .route_layer(middleware::from_fn_with_state(state.clone(), guard))
-        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
-        .with_state(state))
+        .route_service("/mymedia.metadata.v1.MetadataService/{method}", rpc)
+        .route_layer(middleware::from_fn_with_state(state, guard))
+        .route("/health", get(|| async { StatusCode::NO_CONTENT })))
 }

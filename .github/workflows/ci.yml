@@ -47,7 +47,7 @@ jobs:
           done
           url="http://$(docker port "$id" 8789/tcp)"
           test "$(curl --retry 5 --retry-connrefused -sS -o /dev/null -w '%{http_code}' "$url/health")" = 204
-          test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{}' "$url/v1/search")" = 401
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --json '{}' "$url/mymedia.metadata.v1.MetadataService/Search")" = 401
 
   release-image:
     if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')

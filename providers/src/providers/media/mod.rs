@@ -448,4 +448,5 @@ fn year(date: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/unit/providers/providers/media/tests.rs"]
 mod tests;

@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from check_coverage import measure, raw_metrics, scenarios, verify
+from ci.check_coverage import measure, raw_metrics, scenarios, verify
 
 
 class CoverageChecks(unittest.TestCase):

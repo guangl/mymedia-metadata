@@ -248,4 +248,11 @@ pub fn text(node: ElementRef<'_>) -> String {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/providers/providers/tests.rs"]
 mod tests;
+
+pub fn japanese(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c,'ぁ'..='ゖ'|'ァ'..='ヺ'|'ｦ'..='ﾟ'))
+}

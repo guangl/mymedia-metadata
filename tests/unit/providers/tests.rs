@@ -1,13 +1,23 @@
-use crate::api::{Backend, Details, Endpoint, Search, Validate};
+use crate::api::{
+    Backend, Details, Endpoint, Search, Validate, configured_provider, credential_sources,
+    decode_record,
+};
 use crate::collect::{Source, encode, make_lookup};
 use crate::diagnostics;
 use crate::document::{Document, Operation};
+use crate::mymedia::metadata::v1::{
+    DetailsRequest, DetailsResponse, DocumentResponse, LookupRequest, LookupResponse,
+    ResolveResponse, SearchRequest,
+};
 use crate::providers::media::{MediaKind, MediaProvider};
 use crate::providers::tmdb_auth;
+use crate::source::detail::Query as DetailQuery;
 use crate::subscriptions::Query;
 use crate::{Catalog, work_key};
+use axum::body::Bytes;
 use axum::response::IntoResponse;
 use axum::{Json, Router, http::StatusCode, routing::post};
+use buffa::Message;
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use reqwest::{
     Client,
@@ -18,7 +28,10 @@ use std::{
     collections::BTreeMap,
     env,
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -148,10 +161,10 @@ async fn refuses_redirects_wrong_work_and_invalid_endpoints() {
     }
     assert!(Endpoint::new("https://host", "invalid\ntoken").is_err());
     let app=Router::new()
-        .route("/meta/v1/search",post(|| async{(StatusCode::TEMPORARY_REDIRECT,[("location","/other")])}))
+        .route("/meta/mymedia.metadata.v1.MetadataService/Search",post(|| async{(StatusCode::TEMPORARY_REDIRECT,[("location","/other")])}))
         .route("/other",post(||async{Json(json!({"candidates":[],"notes":[]}))}))
-        .route("/meta/v1/validate",post(||async{StatusCode::UNAUTHORIZED}))
-        .route("/meta/v1/details",post(||async{Json(json!({"record":{"schema_version":2,
+        .route("/meta/mymedia.metadata.v1.MetadataService/Validate",post(||async{StatusCode::UNAUTHORIZED}))
+        .route("/meta/mymedia.metadata.v1.MetadataService/Details",post(||async{Json(json!({"record":{"schema_version":2,
             "media_type":"movie","work_id":"TMDB-movie-99","fields":{},"sources":[],"field_sources":{}}}))}));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/meta/", listener.local_addr().unwrap());
@@ -219,7 +232,7 @@ fn subscription_ids_and_credentials_are_scoped_to_one_provider() {
 }
 
 #[test]
-fn document_clients_validate_inputs_and_build_distinct_routes() {
+fn document_clients_validate_inputs_and_use_the_document_rpc() {
     let catalog = Catalog::new("fixture", "secret").unwrap();
     let endpoint = Endpoint::new("https://meta.test/prefix/", "internal").unwrap();
     for (url, token) in [
@@ -240,7 +253,7 @@ fn document_clients_validate_inputs_and_build_distinct_routes() {
     };
     assert_eq!(
         endpoint.document(&doc).build().unwrap().url().path(),
-        "/prefix/v1/work/document"
+        "/prefix/mymedia.metadata.v1.MetadataService/Document"
     );
     assert_eq!(
         catalog.document(&doc).unwrap().build().unwrap().headers()[AUTHORIZATION],
@@ -271,24 +284,27 @@ fn document_clients_validate_inputs_and_build_distinct_routes() {
     }
     assert_eq!(
         endpoint.document(&doc).build().unwrap().url().path(),
-        "/prefix/v1/search/document"
+        "/prefix/mymedia.metadata.v1.MetadataService/Document"
     );
 }
 
 #[tokio::test]
 async fn remote_checks_every_field_and_rejects_invalid_or_oversized_payloads() {
     let app=Router::new()
-        .route("/v1/details",post(|Json(q):Json<Details>|async move{
+        .route("/mymedia.metadata.v1.MetadataService/Details",post(|data:Bytes|async move{
+ let q=DetailsRequest::decode_from_slice(&data).unwrap();
             let mut record=json!({"schema_version":2,"media_type":"movie","work_id":format!("TMDB-movie-{}",q.id),"fields":{},"field_sources":{},"sources":[]});
             if let Some(key)=["schema_version","media_type","work_id","fields","field_sources","sources"].get(q.id.parse::<usize>().unwrap()-1){
                 record[key]=Value::Null;
             }
-            Json(json!({"record":record}))
+            let result_json = if q.id == "8" { "invalid JSON".into() } else { json!({"record":record}).to_string() };
+            DetailsResponse{result_json,..Default::default()}.encode_to_vec()
         }))
-        .route("/v1/search",post(|Json(q):Json<Search>|async move{
+        .route("/mymedia.metadata.v1.MetadataService/Search",post(|data:Bytes|async move{
+ let q=SearchRequest::decode_from_slice(&data).unwrap();
             match q.query.as_str(){
                 "unauthorized"=>StatusCode::FORBIDDEN.into_response(),
-                "rejected"=>(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"unsupported"}))).into_response(),
+                "rejected"=>(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"code":"invalid_argument","message":"unsupported"}))).into_response(),
                 "busy"=>StatusCode::TOO_MANY_REQUESTS.into_response(),
                 "large"=>vec![b'x';16*1024*1024+1].into_response(),
                 "bad"=>StatusCode::UNPROCESSABLE_ENTITY.into_response(),
@@ -299,7 +315,7 @@ async fn remote_checks_every_field_and_rejects_invalid_or_oversized_payloads() {
     let address = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let remote = Backend::Remote(Endpoint::new(&address, "token").unwrap());
-    for i in 0..=7 {
+    for i in 0..=8 {
         assert_eq!(
             remote
                 .details(Details {
@@ -453,6 +469,17 @@ async fn catalogue_routes_keep_credentials_local() {
     if !fixture {
         return;
     }
+    let manual = crate::harvest::Query {
+        kind: MediaKind::Series,
+        provider: Some(MediaProvider::Tmdb),
+        query: "Orbit",
+        year: None,
+        language: "zh-CN",
+        ai: true,
+    };
+    let (hits, choice) = manual.choose(&backend, true).await.unwrap();
+    assert!(!hits.candidates.is_empty());
+    assert!(choice.is_none());
     for provider in [MediaProvider::Tmdb, MediaProvider::Bangumi] {
         backend.validate(Validate { provider }).await.unwrap();
     }
@@ -740,4 +767,206 @@ fn embedded_warning_reaches_log_without_a_tracing_subscriber() {
     log::set_max_level(LevelFilter::Warn);
     diagnostics::warn("source_request_failed", json!({"provider":"TVmaze"}));
     assert!(LOGGER.0.load(Ordering::Relaxed));
+}
+
+#[test]
+fn shared_credentials_are_trimmed_and_exclude_unconfigured_sources() {
+    const CHILD: &str = "MYMEDIA_TEST_CREDENTIALS";
+    if env::var_os(CHILD).is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::shared_credentials_are_trimmed_and_exclude_unconfigured_sources",
+            ])
+            .env(CHILD, "1")
+            .env("MYMEDIA_TMDB_API_KEY", "  fixture-key ")
+            .env("MYMEDIA_BANGUMI_TOKEN", " ")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let names: Vec<_> = credential_sources().map(MediaProvider::code).collect();
+    assert_eq!(names, ["tmdb", "bangumi"]);
+    assert_eq!(
+        MediaProvider::Tmdb.managed_key().as_deref(),
+        Some("fixture-key")
+    );
+    assert!(MediaProvider::Bangumi.managed_key().is_none());
+    assert!(MediaProvider::Tvmaze.managed_key().is_none());
+    let catalog = Catalog::from_environment().unwrap();
+    assert_eq!(catalog.key(MediaProvider::Tmdb), Some("fixture-key"));
+    assert_eq!(catalog.key(MediaProvider::Bangumi), Some(""));
+}
+
+#[tokio::test]
+async fn credential_checks_accept_only_configurable_origins_and_hide_secrets() {
+    let client = Client::builder().no_proxy().build().unwrap();
+    for (name, origin) in [
+        ("tmdb", "https://api.themoviedb.org"),
+        ("bangumi", "https://api.bgm.tv"),
+    ] {
+        let provider = configured_provider(name).unwrap();
+        assert_eq!(provider.service_root(), origin);
+        let error = provider.verify(&client, "private token").await.unwrap_err();
+        assert!(!error.contains("private"));
+    }
+    for name in ["tvmaze", "wikidata", "https://example.org"] {
+        assert!(configured_provider(name).is_none());
+    }
+}
+
+#[test]
+fn lookup_keeps_episode_selection_and_partitions_cache_by_endpoint_and_token() {
+    let endpoint = Endpoint::new("https://example.test/meta", "token").unwrap();
+    assert_eq!(
+        endpoint.scope(),
+        Endpoint::new("https://example.test/meta/", "token")
+            .unwrap()
+            .scope()
+    );
+    for (base, token) in [
+        ("https://example.test/meta", "other"),
+        ("https://example.test/another", "token"),
+    ] {
+        assert_ne!(
+            endpoint.scope(),
+            Endpoint::new(base, token).unwrap().scope()
+        );
+    }
+    let request = endpoint
+        .lookup(&DetailQuery {
+            provider: MediaProvider::Tmdb,
+            id: "23".into(),
+            language: "zh-CN".into(),
+            movie: false,
+            season: Some(0),
+            episode: Some(7),
+            group: "edition".into(),
+            batch: true,
+            refresh: true,
+            cache_scope: "opaque".into(),
+        })
+        .build()
+        .unwrap();
+    assert_eq!(
+        request.url().path(),
+        "/meta/mymedia.metadata.v1.MetadataService/Lookup"
+    );
+    assert_eq!(request.headers()[AUTHORIZATION], "Bearer token");
+    let data =
+        LookupRequest::decode_from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(data.provider, "tmdb");
+    assert_eq!(data.id, "23");
+    assert_eq!(data.language, "zh-CN");
+    assert_eq!(data.season, Some(0));
+    assert_eq!(data.episode, Some(7));
+    assert_eq!(data.group, "edition");
+    assert!(!data.movie && data.batch && data.refresh);
+    assert_eq!(data.cache_scope, "opaque");
+}
+
+#[test]
+fn decodes_only_supported_record_envelopes_with_valid_json() {
+    let record = json!({"id":"7","title":"Orbit"});
+    let lookup = LookupResponse {
+        fields_json: record.to_string(),
+        ..Default::default()
+    };
+    let resolve = ResolveResponse {
+        result_json: record.to_string(),
+        ..Default::default()
+    };
+    let document = DocumentResponse {
+        result_json: record.to_string(),
+        ..Default::default()
+    };
+    for (method, body) in [
+        ("Lookup", lookup.encode_to_vec()),
+        ("Resolve", resolve.encode_to_vec()),
+        ("Document", document.encode_to_vec()),
+    ] {
+        assert_eq!(decode_record(method, &body).as_ref(), Some(&record));
+        assert!(decode_record(method, &[0xff]).is_none());
+        assert!(decode_record(method, &[]).is_none());
+        assert!(decode_record("Other", &body).is_none());
+    }
+}
+
+#[tokio::test]
+async fn credential_checks_do_not_treat_unreachable_hosts_as_success() {
+    // A local proxy replies with an error to every CONNECT request. Never reach the real provider.
+    let routes = Router::new().fallback(|| async { StatusCode::BAD_GATEWAY });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = reqwest::Proxy::all(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let client = Client::builder().proxy(proxy).build().unwrap();
+    for (provider, secret) in [
+        (MediaProvider::Tmdb, "fixture-token"),
+        (MediaProvider::Bangumi, ""),
+        (MediaProvider::Bangumi, "fixture-token"),
+        (MediaProvider::Tvmaze, "fixture-token"),
+    ] {
+        let message = provider.verify(&client, secret).await.unwrap_err();
+        assert!(!message.contains("fixture-token"));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn rejects_empty_search_after_removing_title_delimiters() {
+    let catalog = Catalog::new("", "").unwrap();
+    for query in ["", "  ", "《  》"] {
+        assert!(
+            catalog
+                .gather_candidates(MediaKind::Movie, query, None, "en")
+                .await
+                .is_err()
+        );
+    }
+}
+
+// A subscriber or logger installed by another test would change event routing.
+pub(crate) fn log_only_host() -> Option<&'static Mutex<Vec<String>>> {
+    const CHILD: &str = "MYMEDIA_TEST_LOG_ONLY";
+    if env::var_os(CHILD).is_none() {
+        let test = std::thread::current();
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", test.name().unwrap()])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return None;
+    }
+    struct Capture(Mutex<Vec<String>>);
+    impl Log for Capture {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &Record<'_>) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+    static LOGGER: Capture = Capture(Mutex::new(Vec::new()));
+    log::set_logger(&LOGGER).unwrap();
+    log::set_max_level(LevelFilter::Info);
+    Some(&LOGGER.0)
+}
+
+#[test]
+fn credential_loader_only_requests_supported_providers() {
+    assert_eq!(MediaProvider::Tvmaze.managed_key(), None);
+    assert_eq!(MediaProvider::Wikidata.managed_key(), None);
+    let catalog = Catalog::with_credentials(Client::new(), |source| match source {
+        MediaProvider::Tmdb => "fixture".to_owned(),
+        MediaProvider::Bangumi => String::new(),
+        _ => panic!("unexpected credential request"),
+    });
+    assert!(catalog.tmdb.is_some());
 }

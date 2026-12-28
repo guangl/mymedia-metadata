@@ -7,6 +7,7 @@ use tokio::{net::TcpListener, signal};
 
 mod http;
 #[cfg(test)]
+#[path = "../tests/unit/tests.rs"]
 mod tests;
 
 fn bind_address(value: Option<String>) -> Result<SocketAddr, std::net::AddrParseError> {
@@ -17,10 +18,7 @@ fn bind_address(value: Option<String>) -> Result<SocketAddr, std::net::AddrParse
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let token = env::var("MYMEDIA_METADATA_TOKEN").unwrap_or_default();
-    let catalog = Catalog::new(
-        &env::var("MYMEDIA_TMDB_API_KEY").unwrap_or_default(),
-        &env::var("MYMEDIA_BANGUMI_TOKEN").unwrap_or_default(),
-    );
+    let catalog = Catalog::from_environment();
     run(
         env::var("MYMEDIA_BIND").ok(),
         token,
