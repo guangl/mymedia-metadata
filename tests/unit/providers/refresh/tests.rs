@@ -6,7 +6,7 @@ use super::{
     },
     policy::{episode_interval, merge, refresh_days},
     policy::{save_title_evidence, verified_titles},
-    tmdb_hint,
+    scan, tmdb_hint,
     translation::{apply_translations, missing_fields, summary_sources, translation_inputs},
 };
 use crate::artwork::original_url;
@@ -695,6 +695,27 @@ fn reviewed_episode_rejects_changed_targets_and_preserves_manual_choices() {
 
 #[test]
 fn subscription_id_is_unambiguous_and_library_relative() {
+    let libraries = [(&1, "anime", "auto"), (&2, "movie", "tmdb")];
+    assert_eq!(
+        super::preview::for_library("movie", "tmdb", "42", libraries.into_iter()),
+        Some((&2, false))
+    );
+    assert!(super::preview::for_library("movie", "tmdb", "bad", libraries.into_iter()).is_none());
+    assert!(super::preview::for_library("av", "av", "bad", libraries.into_iter()).is_none());
+    assert!(
+        super::preview::upcoming_credit("av", "AB-1", "id", &json!({"upcoming":true})).is_some()
+    );
+    assert!(
+        super::preview::upcoming_credit("movie", "42", "id", &json!({"upcoming":true})).is_none()
+    );
+    assert_eq!(
+        crate::mapping::Feed::Anime.schedule(true),
+        ("Bangumi", true, Some(1), None)
+    );
+    assert_eq!(
+        crate::mapping::Feed::Ratings.schedule(false),
+        ("IMDb", false, None, None)
+    );
     assert_eq!(
         bangumi_hint("/tv/A S01E14 [bangumiid=675448].mkv", "/tv"),
         Some("675448")
@@ -731,3 +752,95 @@ fn linked_plot_replaces_only_the_original_film_label() {
 }
 
 mod workflow;
+
+#[test]
+fn prior_source_requires_one_identity_and_one_season_group() {
+    let mut file = json!({"title":"Show","year":"2025","season":"2","episode":"4","path":"/series/show.mkv","problem":"","source":"auto"});
+    let first = json!({"series":"Show","provider":"tmdb","external_id":"44","year":"2025","season":"2","episode":"1","problem":"","meta_group_id":"uk"});
+    let mut other = first.clone();
+    assert_eq!(
+        scan::remember(&file, std::slice::from_ref(&first))["attributes"]["_remember"]["id"],
+        "44"
+    );
+    other["meta_group_id"] = json!("us");
+    assert!(scan::remember(&file, &[first.clone(), other.clone()]).is_null());
+    other["meta_group_id"] = json!("uk");
+    other["external_id"] = json!("45");
+    assert!(scan::remember(&file, &[first.clone(), other]).is_null());
+    file["path"] = json!("/series/[TMDBid=45]/show.mkv");
+    assert!(!scan::candidates(&file).0);
+    assert_eq!(
+        scan::source("movie", "auto", "/movie/[tmdbid=45]/ABC-123.mp4"),
+        "auto"
+    );
+    assert_eq!(scan::source("movie", "auto", "/movie/ABC-123.mp4"), "av");
+}
+
+#[test]
+fn maintenance_rejects_conflicts_and_prefers_explicit_air_date() {
+    let mut v = json!({"kind":"anime","meta_automatic":true,"locks":0,"provider":"tmdb","external_id":"5",
+        "target_kind":"tv","mapped":"5","air":"2025-01-01"});
+    assert_eq!(
+        scan::maintenance(&v, true, "").as_deref(),
+        Some("2025-01-01")
+    );
+    assert_eq!(
+        scan::maintenance(&v, true, "2025-02-01").as_deref(),
+        Some("2025-02-01")
+    );
+    v["mapped"] = json!("7");
+    assert!(scan::maintenance(&v, true, "").is_none());
+    v["locks"] = json!(1);
+    assert!(scan::maintenance(&v, false, "").is_none());
+}
+
+#[test]
+fn publication_uses_short_retry_then_daily_backoff() {
+    let short = super::workflow::schedule("失败".into(), -1, 0, 1, 90, true);
+    assert_eq!(
+        (short.days, short.seconds, short.failures, short.forced),
+        (Some(0), 90, 1, true)
+    );
+    let daily = super::workflow::schedule("失败".into(), -1, 1, 1, 90, false);
+    assert_eq!((daily.days, daily.seconds), (Some(1), 0));
+    let disabled = super::workflow::schedule("失败".into(), -1, 1, 0, 90, false);
+    assert!(disabled.days.is_none());
+    let completed = super::workflow::schedule("完成".into(), 7, 1, 1, 90, true);
+    assert_eq!(
+        (completed.days, completed.failures, completed.forced),
+        (Some(7), 0, false)
+    );
+}
+
+#[test]
+fn preserves_locked_names_and_distinguishes_probe_backfill_from_replacement() {
+    assert_eq!(scan::library_source("movie", "", true), Ok("auto"));
+    assert_eq!(scan::library_source("comic", "", true), Ok("local"));
+    assert!(scan::library_source("novel", "tmdb", true).is_err());
+    assert!(scan::library_source("music", "auto", false).is_err());
+    assert!(scan::library_source("movie", "unknown", false).is_err());
+    assert_eq!(
+        scan::library_source("anime", "bangumi", false),
+        Ok("bangumi")
+    );
+    let mut file = json!({"kind":"movie","fp":"a:0","title":"New","problem":"","year":"2025","season":"2","episode":"3"});
+    let mut old = json!({"prior_id":"1","prior_fp":"a:0","prior_problem":"","active":true,"probed":false,
+            "prior_locked":["series"],"prior_series":"Manual","prior_year":"2024","prior_season":"1","prior_episode":"9"});
+    let previous = json!({});
+    let backfill = scan::reconcile(&file, &old, &previous);
+    assert!(backfill.keep_claim && backfill.preserve && backfill.refresh);
+    assert_eq!(backfill.episode, "9");
+    file["fp"] = json!("b:0");
+    assert!(!scan::reconcile(&file, &old, &previous).preserve);
+    file["upgrade_from"] = json!("a:0");
+    let replacement = scan::reconcile(&file, &old, &previous);
+    assert!(replacement.preserve && !replacement.keep_claim);
+    old["prior_fp"] = json!("a:kind");
+    let fresh = scan::reconcile(&file, &old, &previous);
+    assert_eq!(fresh.series, "Manual");
+    assert_eq!(fresh.season, "2");
+    assert_eq!(fresh.episode, "3");
+    assert_eq!(fresh.year, "2025");
+    file["kind"] = json!("music");
+    assert!(!scan::reconcile(&file, &json!({}), &previous).refresh);
+}

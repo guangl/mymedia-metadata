@@ -4,8 +4,11 @@ use crate::fields::valid_id;
 pub use crate::mymedia::metadata::v1::{
     Segment, SegmentsRequest as Query, SegmentsResponse as Results,
 };
+use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
+use std::{path::Path, sync::LazyLock};
 
 mod sources;
 #[cfg(test)]
@@ -123,5 +126,94 @@ impl Results {
         }
         let automatic = (segment.source == "community" || local.is_some()) && !interrupted;
         Some((segment, automatic))
+    }
+}
+
+#[derive(Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct Identity {
+    pub root: String,
+    pub path: String,
+    pub imdb: String,
+    pub tmdb: String,
+    pub tvdb: String,
+    pub custom_order: bool,
+}
+
+impl Identity {
+    pub fn add(&mut self, name: &str, value: &str) {
+        let value = value.trim();
+        match name {
+            "imdb" if self.imdb.is_empty() && valid_imdb(value) => self.imdb = value.into(),
+            "tmdb" if self.tmdb.is_empty() && valid_id("tmdb", value) => self.tmdb = value.into(),
+            "tvdb" if self.tvdb.is_empty() && valid_id("tvdb", value) => self.tvdb = value.into(),
+            _ => {}
+        }
+    }
+
+    pub fn nfo(&mut self, xml: &str) {
+        let Ok(document) = roxmltree::Document::parse(xml) else {
+            return;
+        };
+        let root = document.root_element();
+        if !root.has_tag_name("tvshow") {
+            return;
+        }
+        let mut ids = Self::default();
+        for node in root.children().filter(|n| n.is_element()) {
+            let name = match node.tag_name().name() {
+                "uniqueid" => node.attribute("type").unwrap_or_default(),
+                "imdbid" => "imdb",
+                "tmdbid" => "tmdb",
+                "tvdbid" => "tvdb",
+                _ => continue,
+            };
+            ids.add(name, node.text().unwrap_or_default());
+        }
+        for (a, b) in [
+            (&self.tmdb, &ids.tmdb),
+            (&self.imdb, &ids.imdb),
+            (&self.tvdb, &ids.tvdb),
+        ] {
+            if !a.is_empty() && !b.is_empty() && a != b {
+                return;
+            }
+        }
+        self.add("tmdb", &ids.tmdb);
+        self.add("imdb", &ids.imdb);
+        self.add("tvdb", &ids.tvdb);
+    }
+
+    pub fn folder_tags(&mut self) {
+        static TAG: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)[\[{](tmdb|imdb|tvdb)(?:id)?[-=](tt[0-9]+|[0-9]+)[\]}]").unwrap()
+        });
+        let path = self.path.clone();
+        for folder in Path::new(&path).ancestors().skip(1).take(2) {
+            if !folder.starts_with(&self.root) {
+                break;
+            }
+            if let Some(name) = folder.file_name().and_then(|n| n.to_str()) {
+                for tag in TAG.captures_iter(name) {
+                    self.add(&tag[1].to_ascii_lowercase(), &tag[2]);
+                }
+            }
+        }
+    }
+
+    pub fn normalized(&self) -> Self {
+        let mut data = Self {
+            root: self.root.clone(),
+            path: self.path.clone(),
+            ..Default::default()
+        };
+        data.add("imdb", &self.imdb);
+        data.add("tmdb", &self.tmdb);
+        data.add("tvdb", &self.tvdb);
+        data.folder_tags();
+        data
+    }
+    pub fn needs_sidecar(&self) -> bool {
+        self.imdb.is_empty() || self.tmdb.is_empty()
     }
 }

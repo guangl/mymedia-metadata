@@ -21,6 +21,7 @@ mod mapping;
 mod movie;
 mod policy;
 pub mod preview;
+pub mod scan;
 #[cfg(test)]
 #[path = "../../../tests/unit/providers/refresh/tests.rs"]
 mod tests;

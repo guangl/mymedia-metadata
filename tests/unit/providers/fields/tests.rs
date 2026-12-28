@@ -326,3 +326,38 @@ fn anibt_needs_a_title_and_uses_a_trusted_cover_only_for_tv() {
     assert_eq!(result["title"], "Series");
     assert_eq!(result["poster"], "https://r2.anibt.net/anime_covers/42.jpg");
 }
+
+#[test]
+fn chooses_a_playable_credit_in_the_correct_namespace() {
+    let mut works = [
+        json!({"kind":"movie","id":"1"}),
+        json!({"kind":"tv","id":"1"}),
+        json!({"kind":"tv","id":"2"}),
+    ];
+    let row = |kind: &str, id: &str, busy: bool| super::OwnedCredit {
+        media_type: None,
+        kind: kind.into(),
+        external_id: "1".into(),
+        id: id.into(),
+        season: String::new(),
+        episode: String::new(),
+        unavailable: busy,
+        favorite: busy,
+    };
+    super::link_credits(
+        &mut works,
+        &[
+            row("movie", "offline", true),
+            row("documentary", "film", false),
+            super::OwnedCredit {
+                media_type: Some("tv".into()),
+                ..row("movie", "episode", false)
+            },
+        ],
+    );
+    assert_eq!(works[0]["itemId"], "film");
+    assert_eq!(works[0]["favorite"], true);
+    assert_eq!(works[1]["itemId"], "episode");
+    assert_eq!(works[1]["favorite"], false);
+    assert!(works[2].get("itemId").is_none());
+}

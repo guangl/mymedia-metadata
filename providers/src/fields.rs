@@ -1,8 +1,12 @@
 //! Provider field normalization, identity checks and episode matching.
 use chrono::NaiveDate;
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 use unicode_normalization::UnicodeNormalization;
 
 #[cfg(test)]
@@ -328,4 +332,146 @@ pub fn anibt_series(data: &Value, id: &str) -> Option<Value> {
     Some(
         json!({"title":title,"original":row["title"]["japanese"],"poster":poster,"date":row["premiereDate"],"bangumiId":id,"mediaType":"tv","_anibt":row["animeId"]}),
     )
+}
+
+pub fn public_provider(s: &str) -> bool {
+    matches!(s, "local" | "tmdb" | "bangumi" | "tvmaze" | "wikidata")
+}
+pub enum Profile {
+    Person,
+    Character,
+}
+impl Profile {
+    pub fn source(&self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Person => ("tmdb", "zh-CN", "person"),
+            Self::Character => ("bangumi", "zh-CN", "character"),
+        }
+    }
+}
+pub fn series_search(category: &str, provider: &str) -> bool {
+    category == "series" && provider != "av"
+}
+
+pub fn readiness(v: &mut Value) {
+    let series = v["kind"] == "series";
+    let mut labels = serde_json::Map::new();
+    let mut stale = false;
+    for (key, column) in [
+        ("title", "meta_title"),
+        ("summary", "meta_summary"),
+        ("country", "meta_country"),
+        ("language", "meta_language"),
+        ("genres", "meta_genres"),
+        ("status", "meta_status"),
+        ("seasonTitle", "meta_season_title"),
+        ("episodeTitle", "meta_episode_title"),
+        ("episodeSummary", "meta_episode_summary"),
+    ] {
+        if !series && matches!(key, "seasonTitle" | "episodeTitle" | "episodeSummary") {
+            continue;
+        }
+        if let Some(text) = v[column].as_str().filter(|s| !s.trim().is_empty()) {
+            labels.insert(
+                key.into(),
+                Value::String(text.trim().chars().take(512).collect()),
+            );
+            stale |= v["other_fields"].as_array().is_some_and(|keys| {
+                keys.iter()
+                    .enumerate()
+                    .any(|(i, k)| k == key && v["other_texts"][i] == text)
+            });
+        }
+    }
+    let scrape = if let Some(hold) = v["refresh_hold"].as_str() {
+        hold
+    } else if v["refresh_failures"].as_i64().unwrap_or_default() > 0 {
+        "failed"
+    } else if v["claimed"] == true {
+        "running"
+    } else if v["note"] == "已采集，部分资料待翻译" {
+        "translation"
+    } else if matches!(
+        v["note"].as_str(),
+        Some("已采集，分集资料待自动复查" | "已采集，分集资料待补全")
+    ) {
+        "episode"
+    } else if v["force_refresh"] == true || v["due"] == true || v["fresh"] != true {
+        "queued"
+    } else if v["note"] != "已采集"
+        || string(&v["external_id"]).is_empty()
+        || matches!(v["provider"].as_str(), Some("" | "local"))
+    {
+        "unconfirmed"
+    } else if !labels.contains_key("title") || !labels.contains_key("summary") {
+        "missing"
+    } else if series
+        && (!labels.contains_key("episodeTitle") || !labels.contains_key("episodeSummary"))
+    {
+        "episode"
+    } else if stale {
+        "translation"
+    } else {
+        "done"
+    };
+    v["scrape"] = json!(scrape);
+    v["labels"] = Value::Object(labels);
+}
+
+#[derive(Deserialize)]
+pub struct OwnedCredit {
+    media_type: Option<String>,
+    kind: String,
+    external_id: String,
+    id: String,
+    season: String,
+    episode: String,
+    unavailable: bool,
+    favorite: bool,
+}
+impl OwnedCredit {
+    fn identity(&self) -> (&str, &str) {
+        let kind = match self.media_type.as_deref() {
+            Some(kind @ ("movie" | "tv")) => kind,
+            _ if self.kind == "movie" || (self.kind == "documentary" && self.season.is_empty()) => {
+                "movie"
+            }
+            _ => "tv",
+        };
+        (kind, &self.external_id)
+    }
+    fn order(&self) -> (bool, bool, usize, &str, usize, &str, &str) {
+        (
+            self.unavailable,
+            !self.favorite,
+            self.season.len(),
+            &self.season,
+            self.episode.len(),
+            &self.episode,
+            &self.id,
+        )
+    }
+}
+
+/// Film and TV IDs occupy independent namespaces. A favorite may apply to
+/// another copy even when the best playable version is not itself a favorite.
+pub fn link_credits(works: &mut [Value], rows: &[OwnedCredit]) {
+    let mut owned = HashMap::new();
+    for row in rows {
+        let (best, favorite) = owned.entry(row.identity()).or_insert((row, false));
+        if row.order() < best.order() {
+            *best = row;
+        }
+        *favorite |= row.favorite;
+    }
+    for work in works {
+        let key = (
+            work["kind"].as_str().unwrap_or_default(),
+            work["id"].as_str().unwrap_or_default(),
+        );
+        if let Some((item, favorite)) = owned.get(&key).map(|(item, f)| (json!(item.id), *f)) {
+            work["itemId"] = item;
+            work["favorite"] = json!(favorite);
+        }
+    }
 }

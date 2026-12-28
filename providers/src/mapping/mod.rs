@@ -40,3 +40,16 @@ async fn download(client: &Client, url: String, max: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 #[path = "../../../tests/unit/providers/mapping/tests.rs"]
 pub(crate) mod tests;
+
+pub enum Feed {
+    Anime,
+    Ratings,
+}
+impl Feed {
+    pub fn schedule(&self, success: bool) -> (&'static str, bool, Option<i32>, Option<i32>) {
+        match self {
+            Self::Anime => ("Bangumi", true, success.then_some(1), None),
+            Self::Ratings => ("IMDb", false, None, success.then_some(7)),
+        }
+    }
+}

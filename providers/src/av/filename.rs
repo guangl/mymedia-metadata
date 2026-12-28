@@ -150,3 +150,11 @@ pub fn private_organized_stem(stem: &str) -> &str {
 #[cfg(test)]
 #[path = "../../../tests/unit/providers/av/filename/tests.rs"]
 mod tests;
+
+pub fn preserved(path: &Path, incoming: bool) -> Option<String> {
+    if incoming {
+        private_intake_stem(path)
+    } else {
+        Some(private_flat_stem(path.file_stem()?.to_str()?).to_owned())
+    }
+}

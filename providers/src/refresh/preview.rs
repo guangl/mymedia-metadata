@@ -118,3 +118,35 @@ pub fn details(
 
     result
 }
+
+pub fn numbered(kind: &str) -> bool {
+    kind == "av"
+}
+
+pub fn for_library<'a, T: 'a>(
+    kind: &str,
+    provider: &str,
+    id: &str,
+    libraries: impl Iterator<Item = (&'a T, &'a str, &'a str)>,
+) -> Option<(&'a T, bool)> {
+    let expected = if numbered(kind) {
+        if crate::av::filename::private_flat_number(id).as_deref() != Some(id) {
+            return None;
+        }
+        "movie"
+    } else {
+        if !crate::fields::valid_id(provider, id) {
+            return None;
+        }
+        kind
+    };
+    libraries
+        .filter(|(_, k, p)| *k == expected && (*p == "auto" || *p == provider))
+        .map(|(lib, _, p)| (lib, p == "auto"))
+        .next()
+}
+
+pub fn upcoming_credit(kind: &str, id: &str, key: &str, details: &Value) -> Option<Value> {
+    (numbered(kind) && details["upcoming"] == true)
+        .then(|| json!({"key":key,"ref":format!("av:{id}"),"date":details["date"]}))
+}

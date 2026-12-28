@@ -364,3 +364,50 @@ fn manual_requests_normalize_ids_and_block_private_suggestions() {
     private.submit(true).unwrap();
     assert_eq!(json!(private)["ai"], false);
 }
+
+#[test]
+fn groups_by_identity_season_and_private_filename() {
+    let mut row = json!({"id":"one","revision":"1","provider":"tmdb","external_id":"42","series":"Show","library_kind":"anime","season":"1","year":"2025","filename":"ABC-123.mp4"});
+    let mut rows = vec![row.clone(), row.clone()];
+    row["season"] = json!("2");
+    rows.push(row.clone());
+    row["provider"] = json!("av");
+    row["external_id"] = json!("");
+    rows.push(row);
+    let result = super::library_works(rows, true, "series");
+    assert_eq!(result["works"].as_array().unwrap().len(), 3);
+    assert_eq!(result["works"][0]["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(result["works"][2]["query"], "ABC-123");
+    assert!(result["works"][2].get("provider").is_none());
+}
+
+#[test]
+fn filters_library_before_expanding_a_selection() {
+    let mut request = json!({"kind":"movie","external":""});
+    super::apply_confirmation(&mut request, &json!({"provider":"tmdb","external":"42"}));
+    assert_eq!(request["provider"], "tmdb");
+    super::apply_confirmation(&mut request, &json!({"provider":"tvmaze","external":"23"}));
+    assert_eq!(request["external"], "42");
+    let mut query = json!({"action":"previewLibrary","kind":"movie"});
+    for key in ["", "summary", "poster", "episode", "unmatched"] {
+        query["missing"] = json!(key);
+        let v = super::library_filter(&query).unwrap();
+        assert_eq!(
+            (v.summary, v.poster, v.episode, v.unmatched),
+            (
+                key == "summary",
+                key == "poster",
+                key == "episode",
+                key == "unmatched"
+            )
+        );
+        assert!(!v.kinds.contains(&"music"));
+    }
+    query["kind"] = json!("other");
+    assert!(super::library_filter(&query).is_none());
+    query["kind"] = json!("series");
+    for key in [Value::Null, json!("unknown")] {
+        query["missing"] = key;
+        assert!(super::library_filter(&query).is_none());
+    }
+}

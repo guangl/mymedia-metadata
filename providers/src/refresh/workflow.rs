@@ -222,3 +222,45 @@ async fn best(
     }
     local
 }
+
+pub struct Schedule {
+    pub note: String,
+    pub failures: i32,
+    pub days: Option<i32>,
+    pub seconds: i32,
+    pub forced: bool,
+}
+
+/// Apply the latest worker limits at publication, after the lookup completes.
+pub fn schedule(
+    mut note: String,
+    days: i32,
+    prior_failures: i32,
+    retries: i32,
+    delay: i32,
+    forced: bool,
+) -> Schedule {
+    let failed = days < 0;
+    let (days, seconds) = if !failed {
+        ((days > 0).then_some(days), 0)
+    } else if retries == 0 {
+        (None, 0)
+    } else if prior_failures >= retries {
+        note.push_str("，次日自动重试");
+        (Some(1), 0)
+    } else {
+        note.push_str("，稍后重试");
+        (Some(0), delay)
+    };
+    Schedule {
+        note,
+        failures: if failed {
+            prior_failures.saturating_add(1)
+        } else {
+            0
+        },
+        days,
+        seconds,
+        forced: forced && failed,
+    }
+}

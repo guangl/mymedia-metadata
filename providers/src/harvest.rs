@@ -11,7 +11,7 @@ use crate::{
 };
 use reqwest::Client;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub mod manual;
 
@@ -347,4 +347,205 @@ pub fn selected_patch(
         ));
     }
     fields
+}
+
+/// Derive search terms and group only works with the same source and season.
+pub fn library_works(mut rows: Vec<Value>, preview: bool, requested: &str) -> Value {
+    for v in &mut rows {
+        let movie = v["library_kind"] == "movie"
+            || (v["library_kind"] == "documentary" && v["season"] == "");
+        v["media_kind"] = json!(if movie { "movie" } else { "series" });
+        if !preview {
+            continue;
+        }
+        let private = requested == "av" || v["provider"] == "av";
+        let filename = v["filename"].as_str().unwrap_or_default();
+        let stem = filename
+            .rsplit_once('.')
+            .filter(|(_, ext)| !ext.is_empty())
+            .map_or(filename, |(s, _)| s);
+        let query = if private {
+            [v["external_id"].as_str(), Some(stem), v["title"].as_str()]
+        } else {
+            [
+                v["series"].as_str(),
+                v["title"].as_str().filter(|_| !v["position"].is_null()),
+                Some(filename),
+            ]
+        }
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .map(str::to_owned);
+        v["query"] = json!(query);
+        v["kind"] = if private {
+            json!("av")
+        } else {
+            v["media_kind"].clone()
+        };
+        v["release_year"] = json!(
+            v["year"]
+                .as_str()
+                .filter(|s| s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit()))
+                .and_then(|s| s.parse::<u16>().ok())
+        );
+        v["external"] = if private || v["provider"] == "local" {
+            json!("")
+        } else {
+            v["external_id"].clone()
+        };
+    }
+    if !preview {
+        return rows
+            .into_iter()
+            .map(|r| {
+                let v = r;
+                json!({"id":v["id"],"revision":v["revision"],"series":v["series"],"year":v["year"],
+                "kind":v["media_kind"],"provider":v["provider"],"externalId":v["external_id"],
+                "season":v["season"],"path":v["filename"]})
+            })
+            .collect();
+    }
+    let count = rows.len();
+    let mut groups = HashMap::new();
+    let mut works = Vec::new();
+    for row in rows {
+        let v = row;
+        let provider = if v["external"] != "" {
+            v["provider"].clone()
+        } else {
+            Value::Null
+        };
+        let key = (
+            string(&v["query"]),
+            string(&v["kind"]),
+            v["release_year"].as_i64(),
+            string(&v["external"]),
+            string(&v["season"]),
+            provider.as_str().map(str::to_owned),
+        );
+        let i=*groups.entry(key).or_insert_with(||{
+            let mut work=json!({"query":v["query"],"kind":v["kind"],"provider":provider,"year":v["release_year"],"external":v["external"],"targets":[],"source_files":[]});
+            work.as_object_mut().unwrap().retain(|_,v|!v.is_null());
+            works.push(work);
+            works.len()-1
+        });
+        works[i]["targets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":v["id"],"revision":v["revision"]}));
+        works[i]["source_files"]
+            .as_array_mut()
+            .unwrap()
+            .push(v["filename"].clone());
+    }
+    json!({"count":count,"works":works})
+}
+
+pub struct Applied {
+    pub fields: Value,
+    pub provider: String,
+    pub external: String,
+    pub refresh_days: Option<i32>,
+}
+
+pub fn apply(
+    record: &Value,
+    mut item: Value,
+    replace: bool,
+    cast_fields: &[&str],
+) -> Option<Applied> {
+    let identity = &record["identity"];
+    let (provider, external) = if identity.is_null() {
+        ("local".to_owned(), String::new())
+    } else {
+        (string(&identity["provider"]), string(&identity["id"]))
+    };
+    let info = json!([
+        item["season"],
+        item["episode"],
+        item["provider"],
+        item["external_id"],
+        item["meta_group_id"],
+        item["language"],
+        item["meta_summary"]
+    ]);
+    let changed = (info[2] != provider || info[3] != external) && !string(&info[3]).is_empty();
+    if changed && !replace {
+        return None;
+    }
+    let patch = selected_patch(record, &info, &provider, changed, cast_fields);
+    let mut fields = item["fields"].take();
+    let locked = item["locked"].as_array()?;
+    let protected = |key: &str| locked.iter().any(|v| v == key);
+    if changed {
+        fields.as_object_mut()?.retain(|k, _| protected(k));
+    }
+    for (key, v) in patch.as_object()? {
+        if !protected(key)
+            && (replace || changed || fields[key].as_str().unwrap_or_default().is_empty())
+        {
+            fields[key] = v.clone();
+        }
+    }
+    let complete = ["episodeTitle", "episodeSummary", "still"]
+        .iter()
+        .all(|k| !string(&fields[k]).is_empty());
+    let days = item["refresh_days"].as_i64().unwrap_or_default() as i32;
+    let refresh_days = if provider == "local" {
+        None
+    } else if item["episode"] != "" && complete && (fields["_episodeFallback"] != "ja" || days > 0)
+    {
+        Some(if days == 0 { 365 } else { days })
+    } else {
+        Some(1)
+    };
+    Some(Applied {
+        fields,
+        provider,
+        external,
+        refresh_days,
+    })
+}
+pub fn reuse_confirmation(request: &Value) -> bool {
+    request["external"] == "" && request["kind"] != "av" && request["provider"].is_null()
+}
+
+/// Describe which facts the catalog needs to select before applying the preview limit.
+pub struct LibraryFilter {
+    pub kinds: &'static [&'static str],
+    pub summary: bool,
+    pub poster: bool,
+    pub episode: bool,
+    pub unmatched: bool,
+}
+
+pub fn library_filter(request: &Value) -> Option<LibraryFilter> {
+    let missing = request.get("missing").map_or(Some(""), Value::as_str)?;
+    if !matches!(missing, "" | "summary" | "poster" | "episode" | "unmatched")
+        || (request["action"] == "previewLibrary"
+            && !matches!(request["kind"].as_str(), Some("movie" | "series" | "av")))
+    {
+        return None;
+    }
+    Some(LibraryFilter {
+        kinds: &["series", "anime", "documentary", "movie"],
+        summary: missing == "summary",
+        poster: missing == "poster",
+        episode: missing == "episode",
+        unmatched: missing == "unmatched",
+    })
+}
+
+/// Stable order of the rating objects in a harvested snapshot.
+pub const RATING_FIELDS: [&str; 2] = ["rating", "imdb_rating"];
+
+pub fn apply_confirmation(request: &mut Value, confirmed: &Value) {
+    if reuse_confirmation(request)
+        && confirmed["provider"].is_string()
+        && confirmed["external"].is_string()
+    {
+        request["provider"] = confirmed["provider"].clone();
+        request["external"] = confirmed["external"].clone();
+    }
 }
