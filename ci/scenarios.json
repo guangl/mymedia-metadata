@@ -1,4 +1,6 @@
 [
+  "refresh::tests::standalone_refuses_invalid_or_private_source_before_network_access",
+  "portable.lookup",
   "ai::automatic::tests::automatic_search_ignores_repeat_terms_paths_and_invalid_answers",
   "ai::automatic::tests::completion_prepares_stable_keys_and_returns_only_editorial_answers",
   "ai::automatic::tests::completion_returns_failures_to_the_caller_without_retrying",

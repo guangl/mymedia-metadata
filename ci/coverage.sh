@@ -41,6 +41,7 @@ run_tests() {
     | unique | if length == 1 then .[0] else error("expected provider test executable") end
   ' coverage/targets.jsonl)
   "$providers" --show-output | tee coverage/tests.log
+  PYTHONOPTIMIZE=0 python3 tests/portable.py --harness "$providers" | tee -a coverage/tests.log
   PYTHONOPTIMIZE=0 python3 tests/contract.py "$standalone/debug/mymedia-metadata"
   PYTHONOPTIMIZE=0 python3 tests/contract.py --harness "$providers" | tee -a coverage/tests.log
 }

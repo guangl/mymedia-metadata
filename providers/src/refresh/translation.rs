@@ -187,10 +187,7 @@ pub fn apply_translations(
 ) -> bool {
     let mut pending = false;
     for (key, original) in originals {
-        let Some(value) = translated
-            .get(key)
-            .filter(|v| plausible_translation(language, v) && !ordinal(v))
-        else {
+        let Some(value) = translated.get(key).filter(|v| acceptable(language, v)) else {
             // Names in credits can legitimately stay unchanged. Do not let a
             // failed title or synopsis disappear behind a complete episode.
             pending |= core_text(key);
@@ -214,8 +211,12 @@ pub fn allow_standby(public: bool, provider: &str) -> bool {
     public && provider != "av"
 }
 
+pub fn acceptable(language: &str, value: &str) -> bool {
+    plausible_translation(language, value) && !ordinal(value)
+}
+
 pub fn reusable(language: &str, key: &str, value: &str) -> bool {
-    shareable(key) && plausible_translation(language, value) && !ordinal(value)
+    shareable(key) && acceptable(language, value)
 }
 
 impl Job {

@@ -1,3 +1,4 @@
+use super::client::Client;
 use super::mapping::{clear_previous_episode, lookup, parse};
 use super::{
     Job, bangumi_hint,
@@ -843,4 +844,45 @@ fn preserves_locked_names_and_distinguishes_probe_backfill_from_replacement() {
     assert_eq!(fresh.year, "2025");
     file["kind"] = json!("music");
     assert!(!scan::reconcile(&file, &json!({}), &previous).refresh);
+}
+
+#[tokio::test]
+async fn standalone_refuses_invalid_or_private_source_before_network_access() {
+    let client = Client::default();
+    for (kind, title, lang, provider, id) in [
+        ("movie", "Moon", "en", "av", ""),
+        ("other", "Moon", "en", "auto", ""),
+        ("movie", "", "en", "tmdb", ""),
+        ("series", "Moon", " ", "auto", ""),
+        ("movie", "Moon", "zh", "auto", "13"),
+        ("movie", "Moon", "zh", "tmdb", "bad"),
+    ] {
+        let mut job = Job::new(kind, title, lang);
+        job.provider = provider.into();
+        job.external_id = id.into();
+        assert!(client.lookup(job).await.is_err());
+    }
+    let mut job = Job::new("anime", "Moon", "en");
+    job.fields = json!([]);
+    assert!(client.lookup(job).await.is_err());
+}
+
+#[tokio::test]
+async fn standalone_fixture() {
+    let Ok(title) = std::env::var("MYMEDIA_LOOKUP_TEST") else {
+        return;
+    };
+    let mut job = Job::new("movie", &title, "zh-TW");
+    job.year = "2010".into();
+    let mut client = Client::default();
+    if let Ok(retries) = std::env::var("MYMEDIA_LOOKUP_RETRIES") {
+        client.retries = retries.parse().unwrap();
+    }
+    let answer = client.lookup(job).await;
+    if title == "Moon" {
+        let (_, _, fields) = answer.unwrap().unwrap();
+        assert_eq!(fields["summary"], "少女踏上了穿越星空尋找月亮的旅程。");
+    } else if title != "Down" {
+        assert!(answer.is_err());
+    }
 }

@@ -16,6 +16,7 @@ use std::{
 };
 
 pub mod chapters;
+pub mod client;
 mod collection;
 mod mapping;
 mod movie;

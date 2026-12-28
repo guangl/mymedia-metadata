@@ -19,6 +19,7 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --workspace
+          python3 tests/portable.py
           rustup toolchain install nightly-2026-12-20 --profile minimal --component llvm-tools-preview
           cargo install cargo-llvm-cov --locked --version 0.8.7
           bash ci/coverage.sh

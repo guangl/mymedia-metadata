@@ -18,6 +18,19 @@
 
 [刷新流程](providers/src/refresh/workflow.rs)统一决定来源顺序、跨源补全、字段锁、翻译与刷新周期。[目录识别](providers/src/folder)和[分集核对](providers/src/refresh/chapters.rs)使用调用方提供的数据。数据库和 Valkey 均由调用方管理。
 
+## 从其他 Rust 项目采集完整资料
+
+将本仓库作为独立目录引入，在调用项目里给 `metadata-providers` 设置指向 `providers/` 的路径依赖。使用 Tokio 运行[独立示例](providers/examples/lookup.rs)。以下命令可在本仓库根目录执行。
+
+```sh
+cargo run --locked -p metadata-providers --example lookup -- movie Moon 2009 zh-CN
+python3 tests/portable.py
+```
+
+[Client::lookup](providers/src/refresh/client.rs) 接受 `Job::new("movie", "Moon", "zh-CN")`。可设置年份、季集、已有字段和锁定字段，或指定来源和编号。默认由模块按作品类型选择来源，核对关联编号并补齐可用字段。结果包含来源、编号与合并后的字段。无法唯一匹配时返回 `Ok(None)`，请求失败返回错误。来源缺失、未授权或证据不足时，部分字段可能为空。
+
+直接访问使用本进程的来源凭据，也可设置独立服务端点。使用 `Client { retries: 2, ..Client::default() }` 设置每个 GET 遇到临时网络错误或可重试的 5xx 时最多追加的次数，默认 1 次，设为 0 时关闭重试。示例的年份和语言之后依次是可选的季、集、重试次数，电影可写成 `movie Moon 2009 zh-CN "" "" 2`。带 Retry-After 的响应交给调用方稍后调度。后台刷新使用任务的重试预算。模型消歧和补全需要配置端点并显式开启 `resolve_missing`。由调用方决定是否翻译并管理译文复用、本地片库、海报落盘和后台任务。
+
 ## 服务边界
 
 | 功能 | 执行位置 |

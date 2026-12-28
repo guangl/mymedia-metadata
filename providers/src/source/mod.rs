@@ -1,5 +1,5 @@
 //! Provider-side catalogue access. The host may execute a validated request or supply an earlier response.
-use crate::api::Endpoint;
+use crate::api::{Endpoint, configured_provider};
 use crate::fields::first;
 use crate::fields::{string, valid_id};
 use crate::providers::media::tvmaze::plain_summary;
@@ -68,6 +68,11 @@ impl<'a> Fetch<'a> {
 }
 
 pub trait Executor: Send + Sync {
+    /// A persistent worker schedules retries after it releases its lease.
+    /// An independent reader can instead retry a transient read in this call.
+    fn read_retries(&self) -> Option<u8> {
+        None
+    }
     fn execute<'a>(&'a self, job: Fetch<'a>) -> Response<'a>;
 }
 
@@ -273,6 +278,19 @@ impl Source {
             ));
         }
         Ok((*ep).clone())
+    }
+
+    /// Select credentials only for direct lookups. Remote requests use the
+    /// configured service's own credentials.
+    pub fn managed(name: &str, lang: &str, kind: String, remote: Option<Endpoint>) -> Result<Self> {
+        let key = if remote.is_some() {
+            String::new()
+        } else {
+            configured_provider(name)
+                .and_then(|p| p.managed_key())
+                .unwrap_or_default()
+        };
+        Self::configured_client(name, lang, kind, key, remote)
     }
 
     pub fn configured_client(

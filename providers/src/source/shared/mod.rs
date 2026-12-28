@@ -102,18 +102,38 @@ impl Source {
     }
 
     async fn checked_fetch(&self, request: RequestBuilder) -> Result<Value> {
-        let retry = (self.name == "wikidata")
-            .then(|| request.try_clone())
-            .flatten();
-        let mut data = fetch(request).await?;
-        if self.wiki_error(&data) == Some("cirrussearch-too-busy-error")
-            && let Some(request) = retry
-        {
-            // The network permit has already been released. Concurrent readers
-            // share this one retry, then leave further backoff to the job queue.
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            data = fetch(request).await?;
-        }
+        // One operation owns all attempts, including an explicit wiki busy reply.
+        let direct = self.executor.as_ref().and_then(|e| e.read_retries());
+        let mut remaining = direct.unwrap_or(u8::from(self.name == "wikidata"));
+        let read = remaining > 0
+            && request
+                .try_clone()
+                .and_then(|r| r.build().ok())
+                .is_some_and(|r| r.method() == reqwest::Method::GET);
+        let mut next = request;
+        let mut delay = Duration::from_millis(250);
+        let data = loop {
+            let backup = if read && remaining > 0 {
+                next.try_clone()
+            } else {
+                None
+            };
+            let response = fetch(next).await;
+            let Some(request) = backup else {
+                break response?;
+            };
+            let wait = match &response {
+                Err(error) if direct.is_some() && Self::transient(error) => delay,
+                Ok(data) if self.wiki_error(data) == Some("cirrussearch-too-busy-error") => {
+                    Duration::from_secs(2)
+                }
+                _ => break response?,
+            };
+            remaining -= 1;
+            tokio::time::sleep(wait).await;
+            delay = (delay * 2).min(Duration::from_secs(4));
+            next = request;
+        };
         match self.wiki_error(&data) {
             None if !reuse::api_error(&data) => Ok(data),
             Some("missingtitle") => Err(ConnectError::not_found("来源页面不存在")),
@@ -132,6 +152,9 @@ impl Source {
 
     fn key_for_request(&self, library: &str, req: &Request) -> Option<blake3::Hash> {
         let mut hash = blake3::Hasher::new();
+        if let Some(retries) = self.executor.as_ref().and_then(|e| e.read_retries()) {
+            hash.update(&[retries]);
+        }
         for part in [
             library,
             &self.name,

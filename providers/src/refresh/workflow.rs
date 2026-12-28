@@ -45,6 +45,24 @@ pub struct Outcome<P> {
     pub translation_permit: Option<P>,
 }
 
+/// Resolve and merge a work before optional localization, images and publication.
+/// Keep raw evidence separate from user-edited and previously accepted fields.
+pub(super) async fn acquire(
+    host: &impl Host,
+    j: &mut Job,
+    covers: &mut Vec<String>,
+) -> crate::source::Result<Option<super::Collected>> {
+    let Some((provider, id, new)) = collect(host, j, covers).await? else {
+        return Ok(None);
+    };
+    if !id.is_empty() {
+        let numbered = j.provider == "av";
+        policy::merge_response(j, provider.clone(), &id, &new, numbered);
+        complete(host, j, &new).await;
+    }
+    Ok(Some((provider, id, new)))
+}
+
 pub async fn run<H: RefreshHost>(
     host: &H,
     images: &impl Images,
@@ -66,14 +84,12 @@ pub async fn run<H: RefreshHost>(
     let (id, note, days) = if j.provider == "local" {
         (String::new(), "等待指定来源", 0)
     } else {
-        match collect(host, j, &mut covers).await {
+        match acquire(host, j, &mut covers).await {
             Ok(Some((_, id, _))) if id.is_empty() => (id, "已本地识别，未配置 TMDB", 1),
-            Ok(Some((provider, id, new))) => {
+            Ok(Some((_, id, new))) => {
                 identification = new["_identification"].clone();
                 collected = policy::complete(&new);
                 covers.push(string(&new["poster"]));
-                policy::merge_response(j, provider, &id, &new, numbered);
-                complete(host, j, &new).await;
                 (translation_permit, translation_pending) = host.translate(j, &id, &new).await;
                 let (note, days) =
                     policy::finish(j, &new, numbered, translation_pending, host.today());
