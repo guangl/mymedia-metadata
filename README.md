@@ -3,10 +3,13 @@
 [![持续集成](https://github.com/guangl/mymedia-metadata/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/guangl/mymedia-metadata/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2024-934729)](Cargo.toml)
 [![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-2767bc)](LICENSE)
+[![正式版](https://img.shields.io/github/v/release/guangl/mymedia-metadata)](https://github.com/guangl/mymedia-metadata/releases/latest)
 
 为电影、电视剧和番剧提供统一的搜索与详情接口。可以独立运行 HTTP 服务，集中管理来源密钥，也可以像[片屿](https://github.com/guangl/my-media)一样直接使用 [Rust 查询库](providers)。两种部署方式共用同一套来源实现，均无需数据库、FFmpeg 或媒体目录。
 
 [快速开始](#在本机运行) · [接入订阅](#接入订阅服务) · [HTTP 接口](#http-接口) · [验证](#验证)
+
+[完整手册](https://guangl.github.io/mymedia-metadata/) · [容器镜像](https://github.com/guangl/mymedia-metadata/pkgs/container/mymedia-metadata) · [离线下载](https://github.com/guangl/mymedia-metadata/releases/latest) · [发布与回退](https://guangl.github.io/mymedia-metadata/#release)
 
 [版本记录](CHANGELOG.md) · [使用帮助](SUPPORT.md) · [参与贡献](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [第三方声明](THIRD_PARTY.md)
 
@@ -105,3 +108,5 @@ curl -fsS http://127.0.0.1:8789/v1/details \
 脚本还用 LCOV 的 DA 记录核对源码行，按 LLVM JSON 的文件和起止行列汇总分支的真假结果，并核对函数覆盖率。[登记场景](ci/scenarios.json) 必须全部有成功记录。任一项缺失或未命中都会使验收失败。原始报告保存在 `coverage/llvm.json` 和 `coverage/llvm.lcov`。
 
 覆盖率构建用 `service-tests` 将实际服务入口和 HTTP 路由编入查询库的测试程序。同一份插桩代码分别在单元测试和 HTTP 子进程中运行，避免重复编译的查询库产生多份实例计数。常规构建不启用这个测试入口。脚本还单独构建稳定版 Rust 调试二进制，使用相同的本地模拟来源执行 [HTTP 契约测试](tests/contract.py)。两次契约测试都必须通过。
+
+[文档站](docs/)由 [Pages 工作流](.github/workflows/pages.yml)验证并发布。修改后运行 `python3 tests/check_site.py` 和 `node --check docs/site.js`。

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="用一个接口搜索电影、电视剧和番剧。核对来源编号后，再获取作品详情和字段出处。">
+  <title>元数据服务使用手册 · MyMedia</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body>
+<header><div class="rail">
+  <a class="brand" href="#start"><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="currentColor"/><path d="M6 12l11-5 11 5-11 5zM6 17l11 5 11-5M6 22l11 5 11-5" stroke="white" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>MyMedia <span>元数据服务</span></a>
+  <div class="links"><a href="https://github.com/guangl/mymedia-metadata/releases/latest">下载 ↓</a><a href="https://github.com/guangl/mymedia-metadata">GitHub ↗</a></div>
+</div></header>
+<div class="rail layout">
+<nav aria-label="文档目录">
+  <strong>使用指南</strong>
+  <a href="#start">概览</a>
+  <a href="#install">启动容器</a>
+  <a href="#auth">服务地址与鉴权</a>
+  <strong>接口与示例</strong>
+  <a href="#api"><span class="verb post">POST</span> /v1/search</a>
+  <a href="#details"><span class="verb post">POST</span> /v1/details</a>
+  <a href="#providers">来源与专用接口</a>
+  <strong>维护</strong>
+  <a href="#errors">常见问题</a>
+  <a href="#release">发布与回退</a>
+  <a href="#source">开发与验证</a>
+</nav>
+<main>
+<section id="start">
+  <div class="eyebrow">HTTP API <span>/</span> v1.0.0</div>
+  <h1>元数据服务</h1>
+  <p class="lead">用一个接口搜索电影、电视剧和番剧。核对来源编号后，再获取作品详情和字段出处。</p>
+  <div class="actions"><a class="primary" href="#install">快速开始 <span>↓</span></a><a href="#api">查看请求示例 →</a></div>
+</section>
+<section id="install">
+  <h2>启动容器</h2>
+  <p>先用 TVmaze 检索剧集，无需来源密钥。下面生成的随机令牌供本机客户端调用。请在同一终端继续操作。</p>
+  <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>export MYMEDIA_METADATA_TOKEN="$(openssl rand -hex 32)"
+docker run --rm -d --name mymedia-metadata --cap-drop ALL \
+  -p 127.0.0.1:8789:8789 --read-only -e MYMEDIA_METADATA_TOKEN \
+  ghcr.io/guangl/mymedia-metadata:v1.0.0</code></pre></div>
+  <p>支持 Linux AMD64 和 ARM64。请在同一终端尝试下方请求。试用结束后运行 <code>docker stop mymedia-metadata</code>。</p>
+</section>
+<section id="auth">
+  <h2>服务地址与鉴权</h2>
+  <p>在片屿或订阅服务中设置 <code>MYMEDIA_METADATA_URL=http://127.0.0.1:8789</code> 和相同的 <code>MYMEDIA_METADATA_TOKEN</code>。只填写根地址。不同容器之间请使用所在网络的服务名。</p>
+  <p>所有业务接口都使用 Bearer 令牌，调用者共享来源凭据和缓存。检索词和作品编号会发送到选中的来源。请仅向可信客户端开放，跨主机使用 HTTPS。</p>
+  <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>curl -i http://127.0.0.1:8789/health</code></pre></div>
+  <p>预期返回 204，无响应正文。健康检查只确认进程可达，不验证来源凭据。</p>
+</section>
+<section id="api">
+  <h2><span class="verb post">POST</span> /v1/search</h2>
+  <p>按片名查找候选。请求体最多 4 KiB，每个实例最多同时处理 8 个业务请求，单次处理上限 60 秒。</p>
+  <div class="snippet"><div class="bar">cURL<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>curl --fail-with-body -sS http://127.0.0.1:8789/v1/search \
+  -H "Authorization: Bearer $MYMEDIA_METADATA_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"kind": "series", "provider": "tvmaze", "language": "zh-CN", "query": "Dark"}'</code></pre></div>
+  <dl>
+  <div><dt><code>kind</code></dt><dd>电影用 movie，电视剧和番剧用 series。</dd></div>
+  <div><dt><code>provider</code></dt><dd>可省略以查询多个来源。TVmaze 仅用于剧集。</dd></div>
+  <div><dt><code>language</code></dt><dd>使用 zh-CN 等语言标签。</dd></div>
+  <div><dt><code>query</code></dt><dd>作品名称。</dd></div>
+</dl>
+  <p>从 <code>candidates</code> 中核对片名、年份与来源编号。候选为空或不完整时请同时查看 <code>notes</code>。</p>
+</section>
+<section id="details">
+  <h2><span class="verb post">POST</span> /v1/details</h2>
+  <p>用选中的来源及其编号请求详情。id 传字符串，Wikidata 编号要保留 Q 前缀。</p>
+  <div class="snippet"><div class="bar">cURL<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>curl --fail-with-body -sS http://127.0.0.1:8789/v1/details \
+  -H "Authorization: Bearer $MYMEDIA_METADATA_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"kind": "series", "provider": "tvmaze", "language": "zh-CN", "id": "17861"}'</code></pre></div>
+  <p>在 <code>record</code> 中读取 <code>work_id</code> 和 <code>fields</code>。用 <code>field_sources</code> 确认字段出处，并查看 <code>sources</code> 中的来源状态。</p>
+</section>
+<section id="providers">
+  <h2>来源与专用接口</h2>
+  <p>示例容器没有注入来源密钥。使用 TMDB 时请在启动命令的镜像名前加 <code>-e MYMEDIA_TMDB_API_KEY</code>。Bangumi 可选用 <code>-e MYMEDIA_BANGUMI_TOKEN</code>。请先在宿主机环境中提供对应变量。</p>
+  <dl>
+  <div><dt><code>/v1/validate</code></dt><dd>用 POST 提交 provider 为 tmdb 或 bangumi 的对象。验证成功返回 JSON null。</dd></div>
+  <div><dt><code>/v1/subscriptions</code></dt><dd>按<a href="https://github.com/guangl/mymedia-metadata/blob/main/providers/src/subscriptions.rs">查询类型</a>读取人物、季集和番剧周历。</dd></div>
+  <div><dt><code>/v1/search/document</code></dt><dd>片屿自动匹配时读取候选的原始资料。</dd></div>
+  <div><dt><code>/v1/work/document</code></dt><dd>按<a href="https://github.com/guangl/mymedia-metadata/blob/main/providers/src/document.rs">结构化请求</a>读取作品资料。</dd></div>
+</dl>
+  <p>在订阅端启用 <code>MYMEDIA_METADATA_TMDB=1</code> 可优先使用已配置的 TMDB。独立服务请求失败时，订阅端不会绕过它直连该来源。</p>
+</section>
+<section id="errors">
+  <h2>常见问题</h2>
+  <dl>
+  <div><dt><code>401</code></dt><dd>确认两端令牌一致，且代理保留了 Authorization 请求头。</dd></div>
+  <div><dt><code>422</code></dt><dd>检查媒体类型、来源、语言标签、编号类型以及多余的字段。</dd></div>
+  <div><dt><code>429</code></dt><dd>实例繁忙或来源限流。减少并发，按 Retry-After 提示等待再试。</dd></div>
+  <div><dt><code>502 / 504</code></dt><dd>检查上游连通性及响应时间，避免立即并发重试。</dd></div>
+</dl>
+  <p>更多排查步骤见<a href="https://github.com/guangl/mymedia-metadata/blob/main/SUPPORT.md">使用帮助</a>。请移除凭据、个人路径和私有内容。安全问题请通过<a href="https://github.com/guangl/mymedia-metadata/security/advisories/new">私密渠道报告</a>。</p>
+</section>
+<section id="release">
+  <h2>发布与回退</h2>
+  <p>正式版为 <a href="https://github.com/guangl/mymedia-metadata/releases/tag/v1.0.0">v1.0.0</a>。<a href="https://github.com/guangl/mymedia-metadata/pkgs/container/mymedia-metadata">GitHub Packages</a> 的 <code>latest</code> 标签跟随最新正式版。固定部署请使用版本标签，回退时改用先前已验证的版本。</p>
+  <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>docker pull ghcr.io/guangl/mymedia-metadata:latest</code></pre></div>
+  <h3>离线安装</h3>
+  <p>在 Release 中下载对应架构的压缩包，先核对 SHA-256 摘要。以下示例适用于 Linux AMD64，ARM64 用户请将文件名中的 amd64 换成 arm64。</p>
+  <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>sha256sum mymedia-metadata-1.0.0-linux-amd64.tar.gz
+docker load -i mymedia-metadata-1.0.0-linux-amd64.tar.gz</code></pre></div>
+  <p>将<a href="#install">启动命令</a>中的完整镜像地址替换为 <code>mymedia-metadata:v1.0.0</code>，保留所需的环境变量和端口映射。</p>
+</section>
+<section id="source">
+  <h2>开发与验证</h2>
+  <p>使用稳定版 Rust，从<a href="https://github.com/guangl/mymedia-metadata">源码仓库</a>根目录运行。在 <a href="https://github.com/guangl/mymedia-metadata/blob/main/CONTRIBUTING.md">贡献指南</a>中查看完整测试条件和覆盖率要求。</p>
+  <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>cargo test --locked --workspace
+python3 tests/check_site.py
+node --check docs/site.js</code></pre></div>
+  <p>版本标签须与 Cargo.toml 一致。<a href="https://github.com/guangl/mymedia-metadata/actions/workflows/ci.yml">发布流程</a>验证代码、容器入口和两种架构的镜像，再上传离线包和多架构清单。正式版同步更新 Git 的 latest 分支。</p>
+</section>
+<footer><a href="https://github.com/guangl/mymedia-metadata/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/guangl/mymedia-metadata/blob/main/NOTICE">署名声明</a><a href="https://github.com/guangl/mymedia-metadata/blob/main/THIRD_PARTY.md">第三方依赖</a><a href="#start">回到顶部 ↑</a></footer>
+</main>
+</div>
+</body>
+</html>
