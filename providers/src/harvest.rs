@@ -1,4 +1,5 @@
 //! Manual public lookups, disambiguation and local-only private acquisitions.
+use crate::fields::string;
 #[cfg(any(test, feature = "models"))]
 use crate::{Catalog, ai::Ai};
 use crate::{
@@ -9,6 +10,10 @@ use crate::{
     providers::media::{Candidate, MediaKind, MediaProvider, SearchResult},
 };
 use reqwest::Client;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub mod manual;
 
 fn unique(hits: &[Candidate], query: &str, year: Option<u16>) -> Option<usize> {
     let q = query.to_lowercase();
@@ -220,3 +225,126 @@ impl LookupResponse {
 #[cfg(test)]
 #[path = "../../tests/unit/providers/harvest/tests.rs"]
 mod tests;
+pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) -> Value {
+    let f = &record["fields"];
+    let mut out = json!({});
+    for (key, source) in [
+        ("title", "title"),
+        ("title", "title_ja"),
+        ("title", "title_en"),
+        ("original", "title_original"),
+        ("summary", "description"),
+        ("date", "release_date"),
+        ("ended", "end_date"),
+        ("country", "countries"),
+        ("language", "original_languages"),
+        ("directors", "directors"),
+        ("companies", "studio"),
+        ("movieSeries", "series"),
+        ("tags", "tags"),
+        ("genres", "genres"),
+        ("aliases", "aliases"),
+        ("status", "status"),
+        ("classification", "official_rating"),
+        ("imdb", "imdb_id"),
+        ("wikidata", "wikidata_id"),
+        ("poster", "cover_url"),
+        ("backdrop", "backdrop_url"),
+        ("logo", "logo_url"),
+    ] {
+        let val = &f[source];
+        let text = if let Some(list) = val.as_array() {
+            list.iter()
+                .map(string)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("、")
+        } else {
+            string(val)
+        };
+        if !text.is_empty() && text.len() <= 16384 && out[key].is_null() {
+            out[key] = json!(text);
+        }
+    }
+    let mut seen = HashSet::new();
+    let actors = cast_fields
+        .iter()
+        .copied()
+        .flat_map(|key| {
+            f[key].as_str().into_iter().chain(
+                f[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .collect::<Vec<_>>()
+        .join("、");
+    if !actors.is_empty() && actors.len() <= 16384 {
+        out["actors"] = json!(actors);
+    }
+    for (key, value) in [("rating", "value"), ("votes", "count")] {
+        let text = string(&f["rating"][value]);
+        if !text.is_empty() {
+            out[key] = json!(text);
+        }
+    }
+    if let (Ok(s), Ok(e)) = (season.parse::<u64>(), episode.parse::<u64>()) {
+        let mut matches = f["episodes"].as_array().into_iter().flatten().filter(|ep| {
+            ep["number"] == e
+                && (ep["season"] == s
+                    || (s > 0
+                        && ep["season"].is_null()
+                        && record["identity"]["provider"] == "bangumi"))
+        });
+        if let Some(ep) = matches.next()
+            && matches.next().is_none()
+        {
+            for (key, value) in [
+                ("episodeTitle", "title"),
+                ("episodeSummary", "description"),
+                ("episodeAirDate", "date"),
+                ("still", "still_url"),
+            ] {
+                let text = string(&ep[value]);
+                if !text.is_empty() {
+                    out[key] = json!(text);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn selected_patch(
+    record: &Value,
+    info: &Value,
+    provider: &str,
+    changed: bool,
+    cast_fields: &[&str],
+) -> Value {
+    // A custom episode order cannot safely use the provider's default numbering.
+    let mut fields = if string(&info[4]).is_empty() {
+        patch(record, &string(&info[0]), &string(&info[1]), cast_fields)
+    } else {
+        patch(record, "", "", cast_fields)
+    };
+    let language = string(&info[5]);
+    if provider == "av" && (language.starts_with("zh") || language.starts_with("ja")) {
+        let previous = if changed {
+            Value::Null
+        } else {
+            json!({"summary":info[6]})
+        };
+        fields["summary"] = json!(av::private_summary(
+            &language,
+            None,
+            &record["fields"],
+            &previous
+        ));
+    }
+    fields
+}

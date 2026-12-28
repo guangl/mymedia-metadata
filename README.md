@@ -16,6 +16,8 @@
 > [!IMPORTANT]
 > 同一实例的调用者共用来源凭据、缓存与并发额度。不同信任范围请使用不同实例，只向可信客户端开放业务接口。
 
+[刷新流程](providers/src/refresh/workflow.rs)统一决定来源顺序、跨源补全、字段锁、翻译与刷新周期。[目录识别](providers/src/folder)和[分集核对](providers/src/refresh/chapters.rs)使用调用方提供的数据。数据库和 Valkey 均由调用方管理。
+
 ## 服务边界
 
 | 功能 | 执行位置 |

@@ -112,3 +112,34 @@ pub fn text(value: &Value) -> Option<&str> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
+
+/// Resolve official, cached and already-localized values before requesting translations.
+pub fn prepare_fields<'a>(
+    target: &str,
+    texts: &'a Texts,
+    official: &Translations,
+    cached: &Translations,
+) -> (Texts, Vec<(&'a String, &'a String)>) {
+    let native = official.get(target);
+    let previous = cached.get(target);
+    let mut localized = native.cloned().unwrap_or_default();
+    let mut missing = Vec::new();
+    for (key, text) in texts {
+        if localized.contains_key(key) {
+            continue;
+        }
+        if let Some(existing) = previous.and_then(|fields| fields.get(key)) {
+            localized.insert(key.clone(), existing.clone());
+        } else if already_localized(text, target) {
+            localized.insert(key.clone(), text.clone());
+        } else {
+            missing.push((key, text));
+        }
+    }
+
+    (localized, missing)
+}
+
+pub fn is_episode_field(key: &str) -> bool {
+    matches!(key, "episodeTitle" | "episodeSummary")
+}

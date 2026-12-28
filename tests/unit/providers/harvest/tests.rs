@@ -1,4 +1,4 @@
-use super::{LookupResponse, Outcome, Query, unique};
+use super::{LookupResponse, Outcome, Query, manual::Request, unique};
 #[cfg(debug_assertions)]
 use crate::ai::tests::{Fixture, in_child, run_child};
 use crate::{
@@ -344,4 +344,23 @@ async fn harvest_suggestions_preserve_year_and_disambiguate_only_matching_titles
     assert_eq!(query.choose(&remote, true).await.unwrap().1, Some(0));
     assert_eq!(calls.load(Ordering::SeqCst), 10);
     task.abort();
+}
+
+#[test]
+fn manual_requests_normalize_ids_and_block_private_suggestions() {
+    let mut item: Request =
+        serde_json::from_value(json!({"kind":"movie","query":" TMDB：123 "})).unwrap();
+    item.submit(false).unwrap();
+    let value = json!(item);
+    assert_eq!(value["provider"], "tmdb");
+    assert_eq!(value["external"], "123");
+    assert_eq!(value["languages"], json!(["zh-CN"]));
+    let mut bad: Request =
+        serde_json::from_value(json!({"kind":"movie","query":"tmdb:bad"})).unwrap();
+    assert!(bad.submit(false).is_err());
+    let mut private: Request =
+        serde_json::from_value(json!({"kind":"av","query":"ABC-123"})).unwrap();
+    assert!(private.search_options(true).is_err());
+    private.submit(true).unwrap();
+    assert_eq!(json!(private)["ai"], false);
 }

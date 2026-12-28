@@ -1,4 +1,7 @@
-use super::{already_localized, language_base, normalize_languages, normalize_locale, text};
+use super::{
+    Texts, Translations, already_localized, language_base, normalize_languages, normalize_locale,
+    prepare_fields, text,
+};
 use serde_json::json;
 
 #[test]
@@ -72,4 +75,34 @@ fn language_detection_never_shortcuts_chinese_script_selection() {
     assert_eq!(text(&json!("  Episode  ")), Some("Episode"));
     assert_eq!(text(&json!("  ")), None);
     assert_eq!(text(&json!(7)), None);
+}
+
+#[test]
+fn resolves_official_then_cached_and_preserves_chinese_script_normalization() {
+    let mut inputs = Texts::new();
+    for (key, text) in [
+        ("title", "Title"),
+        ("summary", "Plot"),
+        ("genres", "动作"),
+        ("episodeTitle", "New"),
+    ] {
+        inputs.insert(key.into(), text.into());
+    }
+    let official = Translations::from([(
+        "zh-CN".into(),
+        Texts::from([("title".into(), "官方".into())]),
+    )]);
+    let cached = Translations::from([(
+        "zh-CN".into(),
+        Texts::from([
+            ("title".into(), "旧名".into()),
+            ("summary".into(), "简介".into()),
+        ]),
+    )]);
+    let (fields, missing) = prepare_fields("zh-CN", &inputs, &official, &cached);
+    assert_eq!(fields["title"], "官方");
+    assert_eq!(fields["summary"], "简介");
+    assert_eq!(missing.len(), 2);
+    assert_eq!(missing[1].0, "genres");
+    assert_eq!(missing[0].0, "episodeTitle");
 }

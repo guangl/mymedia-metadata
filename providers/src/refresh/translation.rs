@@ -1,0 +1,225 @@
+use super::policy::ordinal;
+use super::{Host, Job, policy::core_text};
+use crate::{
+    fields::{chinese_field, chinese_text, string},
+    localization::quality::plausible_translation,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+pub fn translation_inputs(
+    fields: &Value,
+    source: &Value,
+    locks: &[String],
+    language: &str,
+) -> BTreeMap<String, String> {
+    // Original titles, technical identifiers, ratings and dates are evidence, not prose.
+    [
+        "title",
+        "aliases",
+        "summary",
+        "country",
+        "language",
+        "genres",
+        "tags",
+        "companies",
+        "movieSeries",
+        "distributors",
+        "actors",
+        "directors",
+        "voices",
+        "characters",
+        "seasonTitle",
+        "episodeTitle",
+        "episodeSummary",
+        "status",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        let current = string(&fields[key]);
+        if current.is_empty() || locks.iter().any(|k| k == key) {
+            return None;
+        }
+        let raw = string(&source[key]);
+        if key == "title"
+            && source["_titleLocale"] == language
+            && current == raw
+            && plausible_translation(language, &current)
+        {
+            return None;
+        }
+        let text = if fields["_machine"][key] == current {
+            let saved = string(&fields["_machineSource"][key]);
+            // Reuse an accepted translation only for the same original and target.
+            // Never send a previous translation as the original after a locale change.
+            if fields["_machineTarget"][key] == language
+                && plausible_translation(language, &current)
+                && (raw.is_empty() || saved == raw)
+            {
+                return None;
+            }
+            if raw.is_empty() { saved } else { raw }
+        } else if current == raw {
+            raw
+        } else {
+            // The active field was edited outside this collection pass.
+            return None;
+        };
+        let chinese = matches!(language, "zh" | "zh-CN" | "zh-Hans");
+        (!text.is_empty()
+            && !(chinese && (ordinal(&text) || chinese_text(&text) || chinese_field(source, key)))
+            && !(key == "language"
+                && text.len() <= 3
+                && text.bytes().all(|c| c.is_ascii_alphabetic()))
+            && text.chars().any(char::is_alphabetic))
+        .then(|| (key.to_owned(), text))
+    })
+    .collect()
+}
+
+// An episode title or series description cannot establish this episode's plot.
+pub fn missing_fields(fields: &Value, locks: &[String], episode: bool) -> Vec<&'static str> {
+    ["title", "summary", "genres", "tags", "episodeTitle"]
+        .into_iter()
+        .filter(|key| {
+            (episode || !key.starts_with("episode"))
+                && !locks.iter().any(|k| k == key)
+                && string(&fields[key]).is_empty()
+        })
+        .collect()
+}
+
+pub fn summary_sources(fields: &mut Value, source: &Value, locks: &[String]) {
+    for (key, tag) in [
+        ("summary", "_summarySource"),
+        ("episodeSummary", "_episodeSummarySource"),
+    ] {
+        if locks.iter().any(|lock| lock == key)
+            || (!source[tag].is_object() && !fields[tag].is_object())
+        {
+            continue;
+        }
+        let current = string(&fields[key]);
+        let translated = !current.is_empty() && fields["_machine"][key] == current;
+        let original = if translated {
+            string(&fields["_machineSource"][key])
+        } else {
+            current
+        };
+        // Only update attribution when this refresh's text actually won the merge.
+        if original.is_empty() || original != source[key] {
+            continue;
+        }
+        if let Some(mut origin) = source[tag].as_object().cloned() {
+            origin.insert("translated".into(), json!(translated));
+            fields[tag] = Value::Object(origin);
+        } else if let Some(fields) = fields.as_object_mut() {
+            fields.remove(tag);
+        }
+    }
+}
+
+pub async fn complete(host: &impl Host, job: &mut Job, source: &Value) {
+    if !job.public_translation || job.provider == "av" || !host.ai_enabled(&job.library_id) {
+        return;
+    }
+    let missing = missing_fields(&job.fields, &job.locked, !job.episode.is_empty());
+    if missing.is_empty() {
+        return;
+    }
+    let mut evidence = json!({});
+    for key in [
+        "title",
+        "original",
+        "summary",
+        "genres",
+        "tags",
+        "episodeTitle",
+        "episodeSummary",
+        "seasonTitle",
+        "date",
+        "country",
+        "language",
+    ] {
+        let text = string(&source[key]);
+        if !text.is_empty() && !job.locked.iter().any(|k| k == key) {
+            evidence[key] = json!(text.chars().take(2400).collect::<String>());
+        }
+    }
+    // Series-level tags and genres must not vary with the episode being scanned.
+    if !missing.iter().any(|key| key.starts_with("episode"))
+        && let Some(map) = evidence.as_object_mut()
+    {
+        map.remove("episodeTitle");
+        map.remove("episodeSummary");
+        map.remove("seasonTitle");
+    }
+    if evidence == json!({}) {
+        return;
+    }
+    if let Some(reply) = host.complete_fields(job, evidence, &missing).await {
+        for key in missing {
+            let Some(text) = reply[key].as_str().map(str::trim) else {
+                continue;
+            };
+            let limit = if key.ends_with("Summary") || key == "summary" {
+                2400
+            } else {
+                160
+            };
+            if !plausible_translation(&job.language, text)
+                || text.chars().count() > limit
+                || ordinal(text)
+            {
+                continue;
+            }
+            job.fields[key] = json!(text);
+            job.fields["_machine"][key] = json!(text);
+            job.fields["_machineTarget"][key] = json!(job.language);
+        }
+    }
+}
+
+pub fn apply_translations(
+    fields: &mut Value,
+    language: &str,
+    originals: &BTreeMap<String, String>,
+    translated: &BTreeMap<String, String>,
+) -> bool {
+    let mut pending = false;
+    for (key, original) in originals {
+        let Some(value) = translated
+            .get(key)
+            .filter(|v| plausible_translation(language, v) && !ordinal(v))
+        else {
+            // Names in credits can legitimately stay unchanged. Do not let a
+            // failed title or synopsis disappear behind a complete episode.
+            pending |= core_text(key);
+            continue;
+        };
+        if value != original || fields[key] != *value {
+            fields["_machineSource"][key] = json!(original);
+            fields["_machineTarget"][key] = json!(language);
+            fields["_machine"][key] = json!(value);
+            fields[key] = json!(value);
+        }
+    }
+    pending
+}
+
+pub fn shareable(key: &str) -> bool {
+    !crate::localization::is_episode_field(key) && key != "seasonTitle"
+}
+
+pub fn allow_standby(public: bool, provider: &str) -> bool {
+    public && provider != "av"
+}
+
+pub fn reusable(language: &str, key: &str, value: &str) -> bool {
+    shareable(key) && plausible_translation(language, value) && !ordinal(value)
+}
+
+impl Job {
+    pub fn share_translations(&self, id: &str, texts: &BTreeMap<String, String>) -> bool {
+        !id.is_empty() && self.provider != "av" && texts.keys().any(|k| shareable(k))
+    }
+}
