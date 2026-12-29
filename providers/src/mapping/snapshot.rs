@@ -187,10 +187,16 @@ pub(super) async fn fetch_with_client(
                 .unwrap_or(Err("snapshot parser"))
         }
     };
+    // Both immutable assets belong to this manifest. Publish only after
+    // each file has passed its own size, checksum and record checks.
+    let (subjects, episodes) = tokio::try_join!(
+        file("subjects", 16 << 20, false),
+        file("episodes", 96 << 20, true),
+    )?;
     Ok(Some(Snapshot {
         revision: id.to_owned(),
         generated_at: generated_at.to_owned(),
-        subjects: file("subjects", 16 << 20, false).await?,
-        episodes: file("episodes", 96 << 20, true).await?,
+        subjects,
+        episodes,
     }))
 }

@@ -12,6 +12,8 @@ use std::{
     fmt::Write as _,
     io::{Cursor, Write},
     process::Command,
+    sync::Arc,
+    time::Duration,
 };
 use std::{
     io,
@@ -22,6 +24,8 @@ use tokio::io::AsyncWrite;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Barrier,
+    time::timeout,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -152,6 +156,9 @@ async fn downloads_immutable_snapshot_and_skips_an_unchanged_revision() {
     let manifest = json!({"schemaVersion":1,"sourceDirty":false,"sourceCommit":id,
         "generatedAt":"2026-01-01T00:00:00Z","counts":{"subjects":1,"episodes":1},
         "files":{"subjects.json":{"sha256":digest(subjects.as_bytes())},"episodes.json":{"sha256":digest(episodes.as_bytes())}}}).to_string();
+    // Neither response is available until both asset requests have arrived.
+    let subjects_ready = Arc::new(Barrier::new(2));
+    let episodes_ready = Arc::clone(&subjects_ready);
     let app = Router::new()
         .route(
             "/latest/download/manifest.json",
@@ -159,15 +166,25 @@ async fn downloads_immutable_snapshot_and_skips_an_unchanged_revision() {
         )
         .route(
             &format!("/download/data-{id}/subjects.json"),
-            get(move || async move { subjects }),
+            get(move || async move {
+                subjects_ready.wait().await;
+                subjects
+            }),
         )
         .route(
             &format!("/download/data-{id}/episodes.json"),
-            get(move || async move { episodes }),
+            get(move || async move {
+                episodes_ready.wait().await;
+                episodes
+            }),
         );
     let (port, task) = fixture(app).await;
     let base = format!("http://127.0.0.1:{port}");
-    let release = snapshot::fetch("", &base).await.unwrap().unwrap();
+    let release = timeout(Duration::from_secs(5), snapshot::fetch("", &base))
+        .await
+        .expect("snapshot asset requests did not overlap")
+        .unwrap()
+        .unwrap();
     assert_eq!(release.revision, id);
     assert_eq!((release.subjects.count, release.episodes.count), (1, 1));
     assert!(snapshot::fetch(&id, &base).await.unwrap().is_none());
