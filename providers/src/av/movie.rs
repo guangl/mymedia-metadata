@@ -1,5 +1,5 @@
 //! Local-only adapter. Paths, previous fields and storage handles never enter RPC.
-use super::{Identifier, collect, filename::private_code, poster, s1};
+use super::{Identifier, collect, credits::actress_sources, filename::private_code, poster, s1};
 use crate::{
     collect::make_lookup,
     fields::{chinese_text, string},
@@ -42,6 +42,9 @@ pub fn private_summary(
 
 fn enrich(record: &Value, data: &mut Value, language: &str, old: &Value) {
     let fields = &record["fields"];
+    if let Some(sources) = actress_sources(record) {
+        data["_actressSources"] = sources;
+    }
     // Compare counts per source. Joining names across languages would double-count
     // aliases, and taking the first source can turn a partial cast into a solo.
     if let Some(n) = record["sources"]

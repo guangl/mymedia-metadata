@@ -244,7 +244,7 @@ pub fn finish(
         } else if new["_pendingBangumi"] == true {
             "已采集，分集资料待补全"
         } else if translation_pending {
-            "已采集，部分资料待翻译"
+            translation::PENDING
         } else {
             "已采集"
         },

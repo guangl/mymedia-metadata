@@ -1,11 +1,14 @@
-use super::policy::ordinal;
-use super::{Host, Job, policy::core_text};
+use super::{Host, Job, policy::ordinal};
 use crate::{
-    fields::{chinese_field, chinese_text, string},
+    fields::{chinese_text, string},
     localization::quality::plausible_translation,
+    providers::japanese,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+pub const PENDING: &str = "已采集，部分资料待翻译";
+
 pub fn translation_inputs(
     fields: &Value,
     source: &Value,
@@ -25,6 +28,7 @@ pub fn translation_inputs(
         "movieSeries",
         "distributors",
         "actors",
+        "actresses",
         "directors",
         "voices",
         "characters",
@@ -43,7 +47,7 @@ pub fn translation_inputs(
         if key == "title"
             && source["_titleLocale"] == language
             && current == raw
-            && plausible_translation(language, &current)
+            && acceptable_field(language, key, &current)
         {
             return None;
         }
@@ -52,21 +56,23 @@ pub fn translation_inputs(
             // Reuse an accepted translation only for the same original and target.
             // Never send a previous translation as the original after a locale change.
             if fields["_machineTarget"][key] == language
-                && plausible_translation(language, &current)
+                && acceptable_field(language, key, &current)
                 && (raw.is_empty() || saved == raw)
             {
                 return None;
             }
             if raw.is_empty() { saved } else { raw }
-        } else if current == raw {
-            raw
+        } else if current == raw || fields["_machineSource"][key] == current {
+            // A failed attempt keeps its input even when the next lookup omits
+            // this field. An edit that changes the value breaks that association.
+            current
         } else {
             // The active field was edited outside this collection pass.
             return None;
         };
         let chinese = matches!(language, "zh" | "zh-CN" | "zh-Hans");
         (!text.is_empty()
-            && !(chinese && (ordinal(&text) || chinese_text(&text) || chinese_field(source, key)))
+            && !(chinese && (ordinal(&text) || (!japanese(&text) && chinese_text(&text))))
             && !(key == "language"
                 && text.len() <= 3
                 && text.bytes().all(|c| c.is_ascii_alphabetic()))
@@ -194,10 +200,27 @@ pub fn apply_translations(
 ) -> bool {
     let mut pending = false;
     for (key, original) in originals {
-        let Some(value) = translated.get(key).filter(|v| acceptable(language, v)) else {
-            // Names in credits can legitimately stay unchanged. Do not let a
-            // failed title or synopsis disappear behind a complete episode.
-            pending |= core_text(key);
+        let Some(value) = translated
+            .get(key)
+            .filter(|v| acceptable_field(language, key, v))
+        else {
+            // A translator may explicitly preserve a Latin stage name.
+            // A missing reply, even for a name, is not confirmation.
+            if language.starts_with("zh")
+                && matches!(
+                    key.as_str(),
+                    "actors" | "actresses" | "directors" | "voices" | "characters" | "movieSeries"
+                )
+                && original.is_ascii()
+                && plausible_translation("en", original)
+                && translated.get(key) == Some(original)
+            {
+                continue;
+            }
+            pending = true;
+            if fields[key] == *original && fields["_machine"][key] != fields[key] {
+                fields["_machineSource"][key] = json!(original);
+            }
             continue;
         };
         if value != original || fields[key] != *value {
@@ -219,11 +242,22 @@ pub fn allow_standby(public: bool, provider: &str) -> bool {
 }
 
 pub fn acceptable(language: &str, value: &str) -> bool {
-    plausible_translation(language, value) && !ordinal(value)
+    plausible_translation(language, value)
+        && !ordinal(value)
+        && !(language.starts_with("zh") && japanese(value))
+}
+
+// International brand names can be the localized form of a kana spelling.
+pub fn acceptable_field(language: &str, key: &str, value: &str) -> bool {
+    acceptable(language, value)
+        || (language.starts_with("zh")
+            && matches!(key, "companies" | "distributors")
+            && value.is_ascii()
+            && plausible_translation("en", value))
 }
 
 pub fn reusable(language: &str, key: &str, value: &str) -> bool {
-    shareable(key) && acceptable(language, value)
+    shareable(key) && acceptable_field(language, key, value)
 }
 
 impl Job {

@@ -1,4 +1,5 @@
 //! Provider field normalization, identity checks and episode matching.
+use crate::refresh::translation;
 use chrono::NaiveDate;
 use regex::Regex;
 use serde::Deserialize;
@@ -389,7 +390,7 @@ pub fn readiness(v: &mut Value) {
         "failed"
     } else if v["claimed"] == true {
         "running"
-    } else if v["note"] == "已采集，部分资料待翻译" {
+    } else if v["note"] == translation::PENDING {
         "translation"
     } else if matches!(
         v["note"].as_str(),

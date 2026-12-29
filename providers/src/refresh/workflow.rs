@@ -165,7 +165,7 @@ pub async fn run<H: RefreshHost>(
         }
     }
     // Local frame extraction can supply the last missing field.
-    let days = if translation_pending && j.days == 0 {
+    let days = if translation_pending {
         1
     } else if collected && !j.episode.is_empty() {
         episode_interval(&j.fields, j.days, days)

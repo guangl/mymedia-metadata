@@ -448,12 +448,15 @@ fn translations_require_verified_original_target_and_shareable_keys() {
 }
 
 #[test]
-fn invalid_machine_text_can_be_replaced_and_tagged_chinese_is_not_retranslated() {
+fn invalid_machine_text_can_be_replaced_and_mixed_kana_still_needs_translation() {
     let mut f = json!({"title":"Foreign","_machine":{"title":"Foreign"},"_machineTarget":{"title":"zh-CN"}});
     let raw = json!({"title":"这是包含ア名字的一段中文剧情介绍","_zh":{"title":true}});
     policy::merge(&mut f, &raw, &[], false, "zh-CN");
     assert_eq!(f["title"], raw["title"]);
-    assert!(translation::translation_inputs(&f, &raw, &[], "zh-CN").is_empty());
+    assert_eq!(
+        translation::translation_inputs(&f, &raw, &[], "zh-CN")["title"],
+        raw["title"]
+    );
 }
 
 #[test]

@@ -448,6 +448,7 @@ fn retries_untranslated_prose_instead_of_retranslating_a_previous_locale() {
     let completed = BTreeMap::from([
         ("summary".into(), "新简介".into()),
         ("episodeSummary".into(), "营救".into()),
+        ("actors".into(), "Ada".into()),
     ]);
     assert!(!apply_translations(
         &mut fields,
@@ -897,4 +898,83 @@ async fn standalone_fixture() {
     } else if title != "Down" {
         assert!(answer.is_err());
     }
+}
+
+#[test]
+fn incomplete_credits_and_labels_stay_pending_until_every_reply_is_usable() {
+    let source = json!({"title":"电影","actors":"青空みらい","actresses":"青空みらい",
+        "companies":"スタジオ","directors":"未翻訳の監督","genres":"剧情、デビュー作品",
+        "original":"原文の題名", "language":"ja"});
+    let locks = ["directors".to_owned()];
+    let mut fields = source.clone();
+    let inputs = translation_inputs(&fields, &source, &locks, "zh-CN");
+    assert_eq!(inputs.len(), 4);
+    let partial = BTreeMap::from([
+        ("actors".into(), "青空みらい".into()),
+        ("companies".into(), "第一工作室".into()),
+        (
+            "genres".into(),
+            "剧情、初次登场、青春成长、青春校园、ア".into(),
+        ),
+    ]);
+    assert!(apply_translations(&mut fields, "zh-CN", &inputs, &partial));
+    assert_eq!(fields["companies"], "第一工作室");
+    assert_eq!(fields["actors"], "青空みらい");
+    assert_eq!(fields["genres"], source["genres"]);
+    let missing = translation_inputs(&fields, &json!({}), &locks, "zh-CN");
+    assert_eq!(missing.len(), 3);
+    let good = BTreeMap::from([
+        ("actors".into(), "青空未来".into()),
+        ("actresses".into(), "青空未来".into()),
+        ("genres".into(), "剧情、出道作品".into()),
+    ]);
+    assert!(!apply_translations(&mut fields, "zh-CN", &missing, &good));
+    assert!(translation_inputs(&fields, &source, &locks, "zh-CN").is_empty());
+    assert_eq!(fields["directors"], source["directors"]);
+    assert_eq!(fields["original"], source["original"]);
+    assert_eq!(fields["_machineSource"]["actors"], source["actors"]);
+}
+
+#[test]
+fn failed_single_field_retries_without_overwriting_a_later_edit() {
+    for key in [
+        "actors",
+        "directors",
+        "companies",
+        "genres",
+        "tags",
+        "status",
+    ] {
+        let mut fields = json!({key:"みらい"});
+        let inputs = translation_inputs(&fields, &fields, &[], "zh-CN");
+        assert!(apply_translations(
+            &mut fields,
+            "zh-CN",
+            &inputs,
+            &BTreeMap::new()
+        ));
+        assert_eq!(
+            translation_inputs(&fields, &json!({}), &[], "zh-CN"),
+            inputs
+        );
+        fields[key] = json!("编辑后的值");
+        assert!(translation_inputs(&fields, &json!({key:"みらい"}), &[], "zh-CN").is_empty());
+    }
+}
+
+#[test]
+fn canonical_brand_names_survive_the_next_refresh_but_kana_in_cached_labels_do_not() {
+    let source = json!({"companies":"スタジオ", "tags":"获奖电影、ファン"});
+    let mut fields = source.clone();
+    let inputs = translation_inputs(&fields, &source, &[], "zh-CN");
+    let reply = BTreeMap::from([
+        ("companies".into(), "Studio A".into()),
+        ("tags".into(), "获奖电影、影迷".into()),
+    ]);
+    assert!(!apply_translations(&mut fields, "zh-CN", &inputs, &reply));
+    fields["tags"] = json!("获奖电影、影迷、ア");
+    fields["_machine"]["tags"] = fields["tags"].clone();
+    let remaining = translation_inputs(&fields, &source, &[], "zh-CN");
+    assert_eq!(json!(remaining), json!({"tags":"获奖电影、ファン"}));
+    assert_eq!(fields["companies"], "Studio A");
 }

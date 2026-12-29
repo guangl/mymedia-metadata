@@ -248,7 +248,8 @@ async fn publication_compares_previous_local_and_remote_cover_widths() {
         j.kind = "movie".into();
         j.days = days;
         let out = run(&f, &f, &mut j, "").await;
-        assert_eq!(out.days, days.max(1));
+        assert_eq!(out.days, 1);
+        assert_eq!(out.note, "已采集，部分资料待翻译");
     }
     for p in ["local", "tmdb"] {
         let mut j = manual(p, "42");

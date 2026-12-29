@@ -12,6 +12,7 @@ pub use movie::{Library, private_movie, private_summary};
 #[cfg(test)]
 use tests::request;
 
+pub mod credits;
 pub mod filename;
 mod identifier;
 mod javdatabase;
