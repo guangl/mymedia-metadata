@@ -229,6 +229,25 @@ pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) 
     Value::Object(patch_fields(record, season, episode, cast_fields))
 }
 
+fn cast_names(fields: &Value, keys: &[&str]) -> String {
+    let mut seen = HashSet::new();
+    keys.iter()
+        .flat_map(|&key| {
+            let value = &fields[key];
+            value.as_str().into_iter().chain(
+                value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 fn patch_fields(
     record: &Value,
     season: &str,
@@ -275,25 +294,12 @@ fn patch_fields(
             out.insert(key.into(), json!(text));
         }
     }
-    let mut seen = HashSet::new();
-    let actors = cast_fields
-        .iter()
-        .copied()
-        .flat_map(|key| {
-            f[key].as_str().into_iter().chain(
-                f[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str),
-            )
-        })
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && seen.insert(*name))
-        .collect::<Vec<_>>()
-        .join("、");
-    if !actors.is_empty() && actors.len() <= 16384 {
-        out.insert("actors".into(), json!(actors));
+    // The combined cast loses role boundaries. Keep confirmed actresses for numbered posters.
+    for (key, keys) in [("actors", cast_fields), ("actresses", &["actresses"][..])] {
+        let names = cast_names(f, keys);
+        if !names.is_empty() && names.len() <= 16384 {
+            out.insert(key.into(), json!(names));
+        }
     }
     for (key, value) in [("rating", "value"), ("votes", "count")] {
         let text = string(&f["rating"][value]);

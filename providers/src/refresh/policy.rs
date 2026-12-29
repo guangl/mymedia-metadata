@@ -68,7 +68,8 @@ pub(super) fn merge(old: &mut Value, new: &Value, locks: &[String], force: bool,
         old["_setId"] = new["_setId"].clone();
         old["_setMovie"] = new["_setMovie"].clone();
     }
-    for key in FIELDS {
+    // Provider-only credits follow the same merge and translation rules as editable fields.
+    for key in FIELDS.iter().chain(&["actresses"]) {
         let v = string(&new[key]);
         if v.is_empty() || locks.iter().any(|s| s == key) {
             continue;

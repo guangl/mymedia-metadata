@@ -100,9 +100,9 @@ pub async fn prepare(host: &impl Host, w: Preparation<'_>) -> Option<Value> {
 }
 
 pub fn preparation_key(lib: &str, lang: &str, provider: &str, id: &str) -> String {
-    // Earlier private candidates had only a merged, localized cast string.
+    // Older private candidates lack separate actress credits.
     let namespace = match provider {
-        "av" => "work-av3",
+        "av" => "work-av4",
         "series:tvmaze" => "work-series-v2",
         "wikidata" | "tmdb" => "work-linked-v1",
         _ => "work",

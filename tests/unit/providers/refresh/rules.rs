@@ -1,4 +1,5 @@
 use super::series_job;
+use crate::harvest::patch;
 use crate::refresh::collection::{allow_episode_plot, allow_movie_plot, allow_wikidata_movie};
 use crate::refresh::{Job, kind, policy, preview, scan, translation};
 use chrono::{NaiveDate, Utc};
@@ -253,6 +254,26 @@ fn preview_respects_identity_locale_and_later_disc_release() {
             want
         );
     }
+}
+
+#[test]
+fn numbered_posters_keep_only_confirmed_actresses_alongside_the_full_cast() {
+    let record = json!({"fields":{
+        "actresses":[" 甲 ", "乙", "", "甲"], "actors":["丙"], "other_cast":["丁"]
+    }});
+    let keys = ["actresses", "actors", "other_cast"];
+    let source = patch(&record, "", "", &keys);
+    assert_eq!(source["actors"], "甲、乙、丙、丁");
+    assert_eq!(source["actresses"], "甲、乙");
+
+    let mut job = Job::new("movie", "ABC-123", "zh-CN");
+    job.fields = json!({"actors":"原名单"});
+    policy::merge_response(&mut job, "av".into(), "ABC-123", &source, true);
+    assert_eq!(job.fields["actresses"], "甲、乙");
+    assert_eq!(job.fields["actors"], "原名单");
+
+    let unknown = patch(&json!({"fields":{"actors":["丙"]}}), "", "", &keys);
+    assert!(unknown.get("actresses").is_none());
 }
 
 #[test]
