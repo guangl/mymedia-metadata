@@ -5,6 +5,7 @@ use crate::{
     source::{Candidate, Result, Source},
 };
 use collection::collect;
+pub use fallback::Related;
 pub use mapping::Links;
 pub use movie::{Preparation, preparation_key, prepare};
 use regex::Regex;
@@ -18,6 +19,7 @@ use std::{
 pub mod chapters;
 pub mod client;
 mod collection;
+mod fallback;
 mod mapping;
 mod movie;
 mod policy;
@@ -39,6 +41,14 @@ pub enum Sidecar {
 
 /// Supplies local evidence and executes requests chosen by this module.
 pub trait Host: Sync {
+    fn related(
+        &self,
+        _job: &Job,
+        _provider: &str,
+        _id: &str,
+    ) -> impl Future<Output = Related> + Send {
+        std::future::ready(Related::default())
+    }
     fn source(&self, name: &str, language: &str, kind: String) -> Result<Source>;
     fn attach(&self, source: Source) -> Source;
     fn import_cover(&self, url: &str) -> impl Future<Output = Option<String>> + Send;

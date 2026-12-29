@@ -88,8 +88,11 @@ pub(super) fn merge(old: &mut Value, new: &Value, locks: &[String], force: bool,
             continue;
         }
         let localized = localized_field(language, key);
-        let replace_number = key == &"episodeTitle" && ordinal(&previous) && !ordinal(&v);
-        if key == &"episodeTitle" && ordinal(&v) && !previous.is_empty() && !ordinal(&previous) {
+        let replace_number = key == &"episodeTitle"
+            && !crate::fields::usable(&previous)
+            && crate::fields::usable(&v);
+        if key == &"episodeTitle" && !crate::fields::usable(&v) && crate::fields::usable(&previous)
+        {
             continue;
         }
         if localized && !replace_number && chinese_text(&previous) && !chinese_field(new, key) {

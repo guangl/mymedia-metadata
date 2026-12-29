@@ -122,6 +122,7 @@ rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,
 | [目录规则](core/src/catalog.rs)、[分集清单](core/src/inventory.rs)、[观看顺序](core/src/ordering.rs) 和 [采集命令](core/src/harvest.rs) | 依据调用方传入的记录或条件判断映射、资料质量、缺集和状态转换。见[规则测试](tests/core/) |
 | [共享查询库](providers/src/lib.rs) | 来源选择、搜索、详情与结果合并 |
 | [导出图片](providers/src/assets/) | 按来源选择封面、背景、剧照与人员照片，识别职务并去重。私密来源的图片只由进程内查询库下载。 |
+| [逐字段补缺](providers/src/refresh/fallback.rs)、[公开补充来源](providers/src/source/supplement/) | 校验作品标识和分集日期，利用调用方提供的同剧记录、分集表、季演职员、Bangumi、Wikidata、TVmaze、[TheTVDB](https://thetvdb.com/) 和豆瓣公开资料补齐空白。见[共享规则测试](tests/unit/providers/refresh/fallback/)和[来源测试](tests/unit/providers/source/supplement/) |
 | [单次详情查询](providers/src/source/detail/mod.rs) | 作品、季集与来源特有字段 |
 | [自动采集](providers/src/selection.rs)和[来源合并](providers/src/matching.rs) | 优先核实已绑定的作品，再按固定顺序合并补充字段 |
 | [手工采集](providers/src/harvest.rs)、[AI 匹配](providers/src/ai/)和[本地化](providers/src/localization/) | 查找候选、核对年份、匹配消歧与语言检查。仅独立元数据服务读取模型地址和密钥，内置查询库不启用模型客户端 |

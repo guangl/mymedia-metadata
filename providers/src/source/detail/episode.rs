@@ -24,6 +24,7 @@ impl Query {
         fields["episodeSummary"] = json!(first(&ep, &["overview", "desc", "summary"]));
         if self.provider == MediaProvider::Tmdb {
             tmdb_episode(&ep, fields, &self.language);
+            fields["runtime"] = ep["runtime"].clone();
         } else if self.provider == MediaProvider::Tvmaze {
             fields["episodeSummary"] = json!(plain_summary(&string(&fields["episodeSummary"])));
             if string(&work["id"]) == self.id
@@ -37,7 +38,11 @@ impl Query {
                 fields["_tvmazeEpisode"] = json!(true);
             }
         }
-        fields["still"] = json!(tmdb_image(&ep["still_path"]));
+        fields["still"] = if fields["_tvmazeEpisode"] == true {
+            json!(first(&ep["image"], &["original", "medium"]))
+        } else {
+            json!(tmdb_image(&ep["still_path"]))
+        };
         Ok(())
     }
 

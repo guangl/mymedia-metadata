@@ -31,6 +31,7 @@ mod people;
 mod relations;
 mod remote;
 mod shared;
+pub(crate) mod supplement;
 mod wikidata;
 mod wikipedia;
 

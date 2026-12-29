@@ -35,6 +35,7 @@ pub fn allowed(url: &Url) -> bool {
             url.host_str(),
             Some(
                 "image.tmdb.org"
+                    | "artworks.thetvdb.com"
                     | "static.tvmaze.com"
                     | "lain.bgm.tv"
                     | "upload.wikimedia.org"
@@ -47,7 +48,7 @@ fn cover_url(url: &Url) -> bool {
     allowed(url)
         && matches!(
             url.host_str(),
-            Some("image.tmdb.org" | "lain.bgm.tv" | "static.tvmaze.com")
+            Some("image.tmdb.org" | "lain.bgm.tv" | "static.tvmaze.com" | "artworks.thetvdb.com")
         )
 }
 
@@ -66,6 +67,7 @@ pub fn original_url(address: &str) -> Option<String> {
             "/pic/cover/l/{}",
             path.split_once("/pic/cover/")?.1.split_once('/')?.1
         ),
+        Some("artworks.thetvdb.com") if path.starts_with("/banners/") => path.to_owned(),
         Some("static.tvmaze.com") if path.starts_with("/uploads/images/") => {
             path.replace("/medium_portrait/", "/original_untouched/")
         }

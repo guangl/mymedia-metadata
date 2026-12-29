@@ -10,7 +10,7 @@ mod episode;
 #[cfg(test)]
 #[path = "../../../../tests/unit/providers/source/detail/tests.rs"]
 mod tests;
-mod tmdb;
+pub(super) mod tmdb;
 pub(super) mod wikidata;
 
 pub struct Query {
@@ -237,6 +237,7 @@ fn tvmaze(v: &Value, fields: &mut Value) {
     fields["rating"] = v["rating"]["average"].clone();
     fields["country"] = v["network"]["country"]["name"].clone();
     fields["language"] = v["language"].clone();
+    fields["_tvdb"] = v["externals"]["thetvdb"].clone();
     fields["imdb"] = v["externals"]["imdb"].clone();
     let actors = rows(&v["_embedded"]["cast"])
         .filter_map(|i| i["person"]["name"].as_str())

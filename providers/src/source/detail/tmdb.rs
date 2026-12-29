@@ -15,6 +15,13 @@ impl Query {
         fields["tmdbScore"] = fields["rating"].clone();
         fields["tmdbVotes"] = fields["votes"].clone();
         fields["classification"] = json!(classification(v, self.movie));
+        fields["tagline"] = v["tagline"].clone();
+        if self.movie {
+            fields["runtime"] = v["runtime"].clone();
+        } else {
+            fields["episodeCount"] = v["number_of_episodes"].clone();
+            fields["seasonCount"] = v["number_of_seasons"].clone();
+        }
         fields["_seasons"] = v["seasons"].clone();
         if self.group.is_empty()
             && let Some(n) = self.season
@@ -33,6 +40,7 @@ impl Query {
         fields["language"] = v["original_language"].clone();
         fields["companies"] = json!(names(&v["production_companies"]));
         people(&v["credits"], fields);
+        fields["_tvdb"] = v["external_ids"]["tvdb_id"].clone();
         fields["imdb"] = v["external_ids"]["imdb_id"].clone();
         fields["wikidata"] = v["external_ids"]["wikidata_id"].clone();
     }
@@ -99,7 +107,7 @@ fn images(v: &Value, fields: &mut Value, language: &str) {
     fields["logo"] = json!(artwork(v, "logos", language, false, "w500"));
 }
 
-fn people(data: &Value, fields: &mut Value) {
+pub(in crate::source) fn people(data: &Value, fields: &mut Value) {
     fields["_credits"] = credits(data);
     fields["actors"] = json!(names(&data["cast"]));
     let characters = rows(&data["cast"])
@@ -112,6 +120,26 @@ fn people(data: &Value, fields: &mut Value) {
         .filter_map(|i| i["name"].as_str())
         .collect::<Vec<_>>();
     fields["directors"] = json!(directors.join("、"));
+    let mut writers = Vec::new();
+    for name in rows(&data["crew"])
+        .filter(|i| {
+            matches!(
+                i["job"].as_str(),
+                Some("Writer" | "Screenplay" | "Teleplay" | "Series Composition")
+            )
+        })
+        .filter_map(|i| i["name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .take(24)
+    {
+        if !writers.contains(&name) {
+            writers.push(name);
+        }
+    }
+    if !writers.is_empty() {
+        fields["writer"] = json!(writers.join("、"));
+    }
 }
 fn credits(data: &Value) -> Value {
     let mut rows = Vec::new();

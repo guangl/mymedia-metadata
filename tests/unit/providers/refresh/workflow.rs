@@ -2,7 +2,7 @@ use super::series_job;
 use crate::refresh::{client::Client, preview};
 use crate::{
     refresh::{
-        Collected, Host, Job, Links, Preparation, Sidecar,
+        Collected, Host, Job, Links, Preparation, Related, Sidecar,
         chapters::Fact,
         prepare,
         translation::{allow_standby, reusable},
@@ -22,6 +22,7 @@ mod remote;
 struct Fixture {
     links: Links,
     backend: Option<Client>,
+    shared: bool,
     unavailable: &'static str,
     xml: Option<&'static str>,
     reverse: Vec<[u32; 2]>,
@@ -43,6 +44,18 @@ struct Fixture {
 }
 
 impl Host for Fixture {
+    async fn related(&self, job: &Job, provider: &str, id: &str) -> Related {
+        if !self.shared {
+            return Related::default();
+        }
+        assert_eq!((provider, id, job.episode.as_str()), ("tmdb", "66584", "2"));
+        Related {
+            siblings: vec![
+                json!({"season":"1","fields":{"title":"剧名","episodeSummary":"上集","still":"上集"}}),
+            ],
+            guide: json!({"episodeTitle":"本集"}),
+        }
+    }
     fn source(&self, name: &str, lang: &str, kind: String) -> Result<Source> {
         let mut calls = self.calls.lock().unwrap();
         if self.deny_second_subject && name == "bangumi" && calls.iter().any(|v| v == "bangumi") {
@@ -345,4 +358,57 @@ fn notification_suppresses_repeats_and_omits_retry_suffix() {
         Some(("元数据采集失败", "采集失败".into()))
     );
     assert!(notice("采集失败", 2, "采集失败，重试中", 1).is_some());
+}
+
+#[tokio::test]
+async fn remembered_show_outage_keeps_retry_and_supplies_guide_and_local_still() {
+    let fixture = Fixture {
+        unavailable: "tmdb",
+        shared: true,
+        ..Fixture::default()
+    };
+    let mut job: Job = serde_json::from_value(series_job()).unwrap();
+    job.fields = json!({"_remember":{"provider":"tmdb","id":"66584"}});
+    job.episode = "2".into();
+    let outcome = run(&fixture, &fixture, &mut job, "").await;
+    assert_eq!(outcome.days, -1);
+    assert!(outcome.id.is_empty());
+    assert_eq!(job.provider, "auto");
+    assert_eq!(job.fields["title"], "剧名");
+    assert_eq!(job.fields["episodeTitle"], "本集");
+    assert_eq!(job.fields["still"], "still");
+    assert!(job.fields["episodeSummary"].is_null());
+}
+
+#[tokio::test]
+async fn supplemental_images_are_readable_by_clients_without_external_url_support() {
+    let fixture = Fixture {
+        art: true,
+        unavailable: "tmdb",
+        ..Fixture::default()
+    };
+    let mut job: Job = serde_json::from_value(series_job()).unwrap();
+    job.fields = json!({
+        "_remember":{"provider":"tmdb","id":"66584"},
+        "still":"https://static.tvmaze.com/uploads/images/large/missing.jpg",
+        "logo":"https://artworks.thetvdb.com/banners/v4/series/1/clearlogo/abc.png",
+        "seasonPoster":"https://lain.bgm.tv/pic/cover/l/aa/bb/123_a.jpg",
+        "backdrop":"https://artworks.thetvdb.com/banners/fanart/original/1.jpg"
+    });
+    job.locked.push("backdrop".to_owned());
+    run(&fixture, &fixture, &mut job, "").await;
+    // Both the remote download and the fixture's frame extraction failed.
+    assert_eq!(
+        job.fields["still"],
+        "https://static.tvmaze.com/uploads/images/large/missing.jpg"
+    );
+    job.fields["still"] = json!("https://static.tvmaze.com/uploads/images/large/ok.jpg");
+    run(&fixture, &fixture, &mut job, "").await;
+    assert_eq!(job.fields["still"], "remote");
+    assert_eq!(job.fields["logo"], "remote");
+    assert_eq!(job.fields["seasonPoster"], "remote");
+    assert_eq!(
+        job.fields["backdrop"],
+        "https://artworks.thetvdb.com/banners/fanart/original/1.jpg"
+    );
 }

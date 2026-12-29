@@ -111,7 +111,7 @@ pub(super) fn allow_episode_plot(job: &Job, fields: &Value) -> bool {
             || job.fields["_episodeSummarySource"].is_object())
 }
 
-async fn episode_plot(host: &impl Host, job: &Job, id: &str, fields: &mut Value) {
+pub(super) async fn episode_plot(host: &impl Host, job: &Job, id: &str, fields: &mut Value) {
     if chinese_series(fields) && fields["episodeTitle"].as_str().is_some_and(chinese_text) {
         let mut wiki = host.attach(Source::series_wikidata(&job.language));
         let mut source = host.attach(Source::chinese_wikipedia());

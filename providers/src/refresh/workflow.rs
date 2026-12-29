@@ -1,8 +1,8 @@
 //! One refresh, including artwork precedence, translation and follow-up scheduling.
 use super::{
-    Host, Job, collect,
+    Host, Job, collect, fallback,
     policy::{self, episode_interval},
-    translation::complete,
+    translation::{self, complete},
 };
 use crate::{artwork::original_url, fields::string};
 use chrono::NaiveDate;
@@ -52,11 +52,12 @@ pub(super) async fn acquire(
     j: &mut Job,
     covers: &mut Vec<String>,
 ) -> crate::source::Result<Option<super::Collected>> {
-    let Some((provider, id, new)) = collect(host, j, covers).await? else {
+    let Some((provider, id, mut new)) = collect(host, j, covers).await? else {
         return Ok(None);
     };
     if !id.is_empty() {
         let numbered = j.provider == "av";
+        fallback::fill(host, j, &provider, &id, &mut new, false).await;
         policy::merge_response(j, provider.clone(), &id, &new, numbered);
         complete(host, j, &new).await;
     }
@@ -104,9 +105,51 @@ pub async fn run<H: RefreshHost>(
             }
         }
     };
+    if !numbered
+        && j.provider != "local"
+        && (days < 0 || id.is_empty())
+        && let Some((name, key)) = fallback::binding(j)
+    {
+        let mut extra = json!({});
+        fallback::fill(host, j, &name, &key, &mut extra, true).await;
+        if extra.as_object().is_some_and(|v| !v.is_empty()) {
+            policy::merge(&mut j.fields, &extra, &j.locked, false, &j.language);
+            (translation_permit, _) = host.translate(j, &key, &extra).await;
+            translation::summary_sources(&mut j.fields, &extra, &j.locked);
+        }
+    }
     // Never carry proof across a failed refresh or an inconclusive match.
     if id.is_empty() || days < 0 {
         policy::save_title_evidence(&mut j.fields, [false; 2]);
+    }
+    let mut unavailable_still = None;
+    // Apple displays local images and TMDB proxy paths. Import other verified
+    // artwork before deciding whether a frame is still necessary.
+    if !numbered && j.provider != "local" && j.automatic && j.public_translation {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            for key in [
+                "still",
+                "poster",
+                "seasonPoster",
+                "logo",
+                "backdrop",
+                "landscape",
+            ] {
+                let current = string(&j.fields[key]);
+                if j.locked.iter().any(|k| k == key)
+                    || current.starts_with(crate::artwork::TMDB_BASE)
+                    || original_url(&current).is_none()
+                {
+                    continue;
+                }
+                if let Some((_, path)) = images.remote(&current).await {
+                    j.fields[key] = json!(path);
+                } else if key == "still" {
+                    unavailable_still = Some(j.fields[key].take());
+                }
+            }
+        })
+        .await;
     }
     // Keep private artwork local and never take a shared root's poster.
     if numbered
@@ -141,7 +184,7 @@ pub async fn run<H: RefreshHost>(
             j.fields[key] = json!(url);
         } else if key == "still"
             && current.is_empty()
-            && days >= 0
+            && (days >= 0 || (!j.episode.is_empty() && !numbered))
             && (!j.episode.is_empty()
                 || j.kind == "movie"
                     && j.provider != "local"
@@ -150,6 +193,11 @@ pub async fn run<H: RefreshHost>(
         {
             j.fields[key] = json!(url);
         }
+    }
+    if let Some(still) = unavailable_still
+        && j.fields["still"].is_null()
+    {
+        j.fields["still"] = still;
     }
     // Only a full local jacket can double as the private backdrop.
     if numbered
