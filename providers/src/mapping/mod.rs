@@ -2,7 +2,7 @@
 pub use archive::{Archive, archive};
 pub use ratings::ratings;
 use reqwest::Client;
-pub use snapshot::{Snapshot, snapshot};
+pub use snapshot::{Record, Snapshot, snapshot};
 
 mod archive;
 pub mod episode;

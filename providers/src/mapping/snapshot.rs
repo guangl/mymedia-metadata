@@ -1,10 +1,10 @@
 // Public mapping snapshot from https://github.com/open-ani/bangumi-tmdb (CC BY 4.0).
 use super::{Result, download, fixture};
 use reqwest::{Client, Url, redirect::Policy};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, value::RawValue};
+use serde::Deserialize;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 pub struct Snapshot {
     pub revision: String,
@@ -15,62 +15,72 @@ pub struct Snapshot {
 
 pub struct Records {
     pub count: i32,
-    pub json: String,
+    pub rows: Vec<Record>,
 }
 
 #[derive(Deserialize)]
-struct Document<'a> {
+struct Document {
     #[serde(rename = "schemaVersion")]
     schema_version: u32,
-    #[serde(borrow)]
-    subjects: Option<Vec<Row<'a>>>,
-    #[serde(borrow)]
-    episodes: Option<Vec<Row<'a>>>,
+    subjects: Option<Vec<Record>>,
+    episodes: Option<Vec<Record>>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Row<'a> {
-    #[serde(rename(deserialize = "bangumiId"))]
-    bangumi: i32,
-    #[serde(rename(deserialize = "bangumiEpisodeId"))]
-    bangumi_episode: Option<i32>,
-    // Preserve provider extensions without materializing the entire snapshot as JSON values.
-    #[serde(borrow)]
-    targets: &'a RawValue,
+// The host consumes these records in-process. Keep unknown target fields
+// intact without encoding and parsing a second snapshot.
+#[derive(Deserialize)]
+pub struct Record {
+    #[serde(rename = "bangumiId")]
+    pub bangumi: i32,
+    #[serde(rename = "bangumiEpisodeId")]
+    pub bangumi_episode: Option<i32>,
+    pub targets: Vec<Target>,
 }
 
-fn valid_target(target: &Value, episode: bool) -> bool {
-    let integer = |key: &str| target[key].as_i64().and_then(|n| i32::try_from(n).ok());
-    integer("id").is_some_and(|id| id > 0)
-        && match target["type"].as_str() {
-            Some("movie") => true,
-            Some("tv") => {
+#[derive(Deserialize)]
+pub struct Target {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: i32,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn valid_target(target: &Target, episode: bool) -> bool {
+    target.id > 0
+        && match target.kind.as_str() {
+            "movie" => true,
+            "tv" => {
                 !episode
-                    || (integer("season").is_some_and(|n| n >= 0)
-                        && integer("episode").is_some_and(|n| n > 0))
+                    || (target.season.is_some_and(|n| n >= 0)
+                        && target.episode.is_some_and(|n| n > 0))
             }
             _ => false,
         }
 }
 
 pub(super) fn records(text: &str, expected: &Value, episode: bool) -> Result<Records> {
-    let doc: Document<'_> = serde_json::from_str(text).map_err(|_| "invalid snapshot JSON")?;
+    let doc: Document = serde_json::from_str(text).map_err(|_| "invalid snapshot JSON")?;
     let rows =
         if episode { doc.episodes } else { doc.subjects }.ok_or("missing snapshot records")?;
     let count = record_count(doc.schema_version, rows.len(), expected)?;
+    let mut keys = HashSet::with_capacity(rows.len());
     for row in &rows {
-        if row.bangumi <= 0 || (episode && row.bangumi_episode.unwrap_or_default() <= 0) {
-            return Err("invalid Bangumi ID");
+        let key = if episode {
+            row.bangumi_episode.unwrap_or_default()
+        } else {
+            row.bangumi
+        };
+        if row.bangumi <= 0 || key <= 0 || !keys.insert(key) {
+            return Err("invalid or duplicate Bangumi ID");
         }
-        let targets: Vec<Value> =
-            serde_json::from_str(row.targets.get()).map_err(|_| "invalid targets")?;
-        if targets.is_empty() || !targets.iter().all(|t| valid_target(t, episode)) {
+        if row.targets.is_empty() || !row.targets.iter().all(|t| valid_target(t, episode)) {
             return Err("invalid mapping target");
         }
     }
-    serde_json::to_string(&rows)
-        .map(|json| Records { count, json })
-        .or(Err("encode records"))
+    Ok(Records { count, rows })
 }
 
 pub(super) fn record_count(schema: u32, len: usize, expected: &Value) -> Result<i32> {

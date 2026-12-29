@@ -5,7 +5,7 @@ use super::{
 use axum::{Router, routing::get};
 use flate2::{Compression, write::GzEncoder};
 use reqwest::{Client, Proxy};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -87,10 +87,15 @@ fn validates_targets_before_returning_storage_rows() {
     let mut episode = json!({"schemaVersion":1,"episodes":[{"bangumiId":42,"bangumiEpisodeId":555,
         "targets":[{"type":"tv","id":10,"season":0,"episode":1,"extra":"keep"}]}]});
     let batch = records(&episode.to_string(), &json!(1), true).unwrap();
-    let row: Value = serde_json::from_str(&batch.json).unwrap();
-    assert_eq!(row[0]["bangumi"], 42);
-    assert_eq!(row[0]["bangumi_episode"], 555);
-    assert_eq!(row[0]["targets"], episode["episodes"][0]["targets"]);
+    let row = &batch.rows[0];
+    assert_eq!((row.bangumi, row.bangumi_episode), (42, Some(555)));
+    let target = &row.targets[0];
+    assert_eq!(
+        (&*target.kind, target.id, target.season, target.episode),
+        ("tv", 10, Some(0), Some(1))
+    );
+    assert_eq!(target.extra.len(), 1);
+    assert_eq!(target.extra["extra"], "keep");
     assert!(records(&episode.to_string(), &json!(2), true).is_err());
     assert!(records(&episode.to_string(), &json!(1), false).is_err());
     for bad in [
@@ -113,6 +118,28 @@ fn validates_targets_before_returning_storage_rows() {
     episode["schemaVersion"] = json!(2);
     assert!(records(&episode.to_string(), &json!(1), true).is_err());
     assert!(records(r#"{"schemaVersion":1,"episodes":[]}"#, &json!(0), true).is_err());
+}
+
+#[test]
+fn rejects_duplicate_parents_across_batches_but_keeps_repeated_targets() {
+    let target = json!({"type":"movie","id":17});
+    let mut rows: Vec<_> = (1..=501)
+        .map(|id| json!({"bangumiId":id,"bangumiEpisodeId":id,"targets":[target,target]}))
+        .collect();
+    let parse = |rows: &[_], episode| {
+        let key = if episode { "episodes" } else { "subjects" };
+        records(
+            &json!({"schemaVersion":1, (key):rows}).to_string(),
+            &json!(501),
+            episode,
+        )
+    };
+    assert_eq!(parse(&rows, false).unwrap().rows[0].targets.len(), 2);
+    rows[500]["bangumiId"] = json!(1);
+    assert!(parse(&rows, false).is_err());
+    assert!(parse(&rows, true).is_ok());
+    rows[500]["bangumiEpisodeId"] = json!(1);
+    assert!(parse(&rows, true).is_err());
 }
 
 #[tokio::test]
