@@ -1,4 +1,4 @@
-use super::{identifies, lookup, value_or};
+use super::{identifies, lookup, portrait_url, value_or};
 use crate::{
     av::{Identifier, tests::fixture},
     providers::Failure,
@@ -102,5 +102,32 @@ async fn distinguishes_missing_malformed_and_transient_responses() {
         .await;
         assert_eq!(result.status, status);
         assert!(result.fields.is_empty());
+    }
+}
+
+#[test]
+fn portrait_requires_one_matching_actress_and_a_safe_image_file() {
+    let details =
+        json!({"actresses":[{"id":1,"image_url":"a.jpg"},{"id":2,"image_url":"b_2.jpg"}]});
+    assert_eq!(
+        portrait_url(&details, 2).as_deref(),
+        Some("https://pics.dmm.co.jp/mono/actjpgs/b_2.jpg")
+    );
+    assert!(portrait_url(&details, 3).is_none());
+    assert!(
+        portrait_url(
+            &json!({"actresses":[{"id":1,"image_url":"a.jpg"},{"id":1,"image_url":"b.jpg"}]}),
+            1
+        )
+        .is_none()
+    );
+    for file in [
+        "../cover.jpg",
+        "https://other/file.jpg",
+        "noimage.jpg",
+        "a.jpg?x",
+        ".jpg",
+    ] {
+        assert!(portrait_url(&json!({"actresses":[{"id":1,"image_url":file}]}), 1).is_none());
     }
 }

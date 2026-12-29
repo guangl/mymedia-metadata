@@ -9,6 +9,8 @@ use crate::providers::request;
 use crate::providers::text;
 pub use identifier::Identifier;
 pub use movie::{Library, private_movie, private_summary};
+pub use publishers as s1;
+pub use r18::actress_portrait;
 #[cfg(test)]
 use tests::request;
 
@@ -19,8 +21,8 @@ mod javdatabase;
 mod javdb;
 mod movie;
 mod poster;
+pub mod publishers;
 mod r18;
-pub mod s1;
 #[cfg(test)]
 #[path = "../../../tests/unit/providers/av/tests.rs"]
 mod tests;
@@ -44,8 +46,14 @@ pub async fn collect(client: &Client, code: &Identifier) -> Vec<Source> {
         .and_then(Value::as_str)
         .and_then(|value| Identifier::parse(value).ok());
     let lookup_code = canonical.as_ref().unwrap_or(code);
-    let (javdatabase, javdb) = lookup_number(client, lookup_code, by_number).await;
-    vec![r18, javdatabase, javdb]
+    let ((javdatabase, javdb), publisher) = tokio::join!(
+        lookup_number(client, lookup_code, by_number),
+        publishers::lookup(client, lookup_code, &r18)
+    );
+    // Append only. Digital edition dates and existing source fields take precedence.
+    let mut sources = vec![r18, javdatabase, javdb];
+    sources.extend(publisher);
+    sources
 }
 
 async fn lookup_number(

@@ -7,7 +7,7 @@ fn front_width(width: usize, height: usize) -> usize {
     if width > height { width / 2 } else { width }
 }
 
-fn jacket_url(number: &str) -> Option<String> {
+pub(super) fn content_id(number: &str) -> Option<String> {
     let (prefix, n) = number.split_once('-')?;
     if prefix.is_empty()
         || n.is_empty()
@@ -16,7 +16,11 @@ fn jacket_url(number: &str) -> Option<String> {
     {
         return None;
     }
-    let id = format!("{}{n:0>5}", prefix.to_ascii_lowercase());
+    Some(format!("{}{n:0>5}", prefix.to_ascii_lowercase()))
+}
+
+fn jacket_url(number: &str) -> Option<String> {
+    let id = content_id(number)?;
     Some(format!(
         "https://pics.dmm.co.jp/digital/video/{id}/{id}pl.jpg"
     ))
@@ -39,8 +43,11 @@ fn allowed_url(address: &str) -> Option<Url> {
     Some(url)
 }
 
-async fn private_poster(client: &Client, address: &str) -> Option<(usize, Vec<u8>)> {
-    let url = allowed_url(address)?;
+pub(super) async fn private_poster(client: &Client, address: &str) -> Option<(usize, Vec<u8>)> {
+    download(client, allowed_url(address)?).await
+}
+
+pub(super) async fn download(client: &Client, url: Url) -> Option<(usize, Vec<u8>)> {
     #[cfg(debug_assertions)]
     let url = match std::env::var("MYMEDIA_FIXTURE_PORT")
         .ok()

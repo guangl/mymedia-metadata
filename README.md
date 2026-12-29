@@ -127,9 +127,11 @@ rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,
 | [手工采集](providers/src/harvest.rs)、[AI 匹配](providers/src/ai/)和[本地化](providers/src/localization/) | 查找候选、核对年份、匹配消歧与语言检查。仅独立元数据服务读取模型地址和密钥，内置查询库不启用模型客户端 |
 | [候选消歧与字段补全](providers/src/resolution.rs) | `Search` 可返回选中序号，`Resolve` 在给定候选中匹配，`Lookup` 根据来源证据补全缺失字段。模型配置留在服务端 |
 | [业务查询](providers/src/source/mod.rs) | 人物、关系、合集、节目表和百科补充 |
-| [私密媒体](providers/src/av/) | 本地识别番号、采集与封面选择，由调用方存储封面 |
 | [女优身份来源](providers/src/av/credits/identity.rs) | 仅匹配明确的女演员署名和无歧义的 R18.dev 编号，库内 ID 与历史别名由主服务维护。 |
 | [艺名匹配](providers/src/av/credits/mod.rs)、[双语名录](providers/src/av/credits/directory.rs)和[暂译复核](providers/src/av/credits/review.rs) | 按角色匹配别名，保留原始署名。名录按艺人链接配对，缓存和片库配置由主服务管理。 |
+| [发行方资料](providers/src/av/publishers/mod.rs) | 按 R18.dev 发行方、商品 ID 和原名选择 S1、MOODYZ、Idea Pocket、MADONNA、Attackers、PREMIUM 或 Aircontrol。校验 DVD 番号后补全可用字段，并保留来源。 |
+| [演员头像](providers/src/av/r18.rs)、[发行方头像回退](providers/src/av/publishers/portrait.rs) | 先按 R18 演员编号选取 DMM 图片。缺图时通过已核验的作品页和唯一署名匹配发行方头像，主服务负责存储。 |
+| [私密媒体](providers/src/av/) | 本地识别番号、采集与封面选择，由调用方存储封面 |
 | [分集映射](providers/src/mapping/episode.rs) | 核对 TVDB 旁挂文件、TMDB 季集和 Bangumi 播出日期，合并分集资料 |
 | [片头片尾](providers/src/segments/) | 查询 IntroDB 与 TheIntroDB，核对季集、合并时间范围并判断本地证据是否一致 |
 | [订阅查询](providers/src/subscriptions.rs) | 作品关系、人物与季集等只读操作 |

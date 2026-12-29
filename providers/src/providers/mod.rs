@@ -61,6 +61,12 @@ async fn request_text(
         Some("www.javdatabase.com") => "JAVDatabase",
         Some("javdb.com") => "JavDB",
         Some("s1s1s1.com") => "S1",
+        Some("moodyz.com") => "MOODYZ",
+        Some("ideapocket.com") => "Idea Pocket",
+        Some("madonna-av.com") => "MADONNA",
+        Some("attackers.net") => "Attackers",
+        Some("premium-beauty.com") => "PREMIUM",
+        Some("www.i-dol.tv") => "Aircontrol",
         _ => "metadata_source",
     };
     let unavailable = |error: reqwest::Error| {

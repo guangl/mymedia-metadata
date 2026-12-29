@@ -1,6 +1,6 @@
 // Adapted for MyMedia from guangl/collect-metadata 4552833 (Apache-2.0).
-use super::names;
 use super::request;
+use super::{names, poster, publishers};
 use crate::av::Identifier;
 use crate::collect::Source;
 use crate::providers::{Failure, field_map};
@@ -173,6 +173,63 @@ fn value_or(preferred: &Value, fallback: &Value) -> Value {
     } else {
         preferred.clone()
     }
+}
+
+// Resolve only the verified actress row, never the first cast member or an arbitrary URL.
+fn portrait_url(details: &Value, id: i64) -> Option<String> {
+    let mut matches = details["actresses"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["id"].as_i64() == Some(id));
+    let file = matches.next()?["image_url"].as_str()?;
+    let stem = file.strip_suffix(".jpg")?;
+    if id <= 0
+        || matches.next().is_some()
+        || stem.is_empty()
+        || stem.len() > 100
+        || matches!(stem, "nowprinting" | "noimage" | "unknown")
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(format!("https://pics.dmm.co.jp/mono/actjpgs/{file}"))
+}
+
+pub async fn actress_portrait(client: &Client, number: &str, id: i64) -> Option<Vec<u8>> {
+    let code = Identifier::parse(number).ok()?;
+    let details = if let Some(content) = poster::content_id(&code.formatted) {
+        let url = Url::parse(&format!(
+            "https://r18.dev/videos/vod/movies/detail/-/combined={content}/json"
+        ))
+        .ok()?;
+        match fetch_json(client, &url).await {
+            Ok(value) if identifies(&code, &value) => value,
+            Err(Failure::Transient(_) | Failure::Unavailable(_)) => return None,
+            _ => lookup(client, &code).await.data["combined_json"].take(),
+        }
+    } else {
+        lookup(client, &code).await.data["combined_json"].take()
+    };
+    if let Some(url) = portrait_url(&details, id)
+        && let Some((_, bytes)) = poster::private_poster(client, &url).await
+        && valid_portrait(&bytes)
+    {
+        return Some(bytes);
+    }
+    publishers::fallback(client, &code, &details, id)
+        .await
+        .filter(|b| valid_portrait(b))
+}
+
+fn valid_portrait(bytes: &[u8]) -> bool {
+    imagesize::blob_size(bytes).is_ok_and(|s| {
+        s.width >= 64
+            && s.height >= 64
+            && s.width <= s.height
+            && s.height <= s.width.saturating_mul(3)
+    })
 }
 
 async fn fetch_json(client: &Client, url: &Url) -> Result<Value, Failure> {

@@ -1,5 +1,5 @@
 //! Local-only adapter. Paths, previous fields and storage handles never enter RPC.
-use super::{Identifier, collect, credits::actress_sources, filename::private_code, poster, s1};
+use super::{Identifier, collect, credits::actress_sources, filename::private_code, poster};
 use crate::{
     collect::make_lookup,
     fields::{chinese_text, string},
@@ -110,11 +110,11 @@ pub async fn private_movie(
 
 // The provider request only needs the number. Keep the original path and
 // library state out of the source aggregation step.
-async fn lookup_number(client: &Client, number: &str) -> Result<(Identifier, Value), &'static str> {
+async fn lookup_number(client: &Client, number: &str) -> Result<Value, &'static str> {
     let code = Identifier::parse(number).map_err(|_| "番号格式无效")?;
     let sources = collect(client, &code).await;
     make_lookup(MediaKind::Av, &code.formatted, None, sources)
-        .map(|lookup| (code, lookup.record))
+        .map(|lookup| lookup.record)
         .or(Err("番号资料解析失败"))
 }
 
@@ -125,16 +125,13 @@ async fn movie_by_number(
     old: &Value,
     language: &str,
 ) -> Result<Option<(String, String, Value)>, &'static str> {
-    let (code, record) = lookup_number(client, &number).await?;
+    let record = lookup_number(client, &number).await?;
     let mut data = library.patch(&record);
     enrich(&record, &mut data, language, old);
     let fields = &record["fields"];
     if language.starts_with("zh") || language.starts_with("ja") {
         let translated = localized(&record, "description", chinese_text);
-        let mut summary = private_summary(language, translated, fields, old);
-        if summary.is_none() {
-            summary = s1::summary(client, &code, &record).await;
-        }
+        let summary = private_summary(language, translated, fields, old);
         data["summary"] = json!(summary);
     }
     let selected = poster::choose(
