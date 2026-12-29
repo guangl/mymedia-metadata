@@ -361,3 +361,64 @@ fn chooses_a_playable_credit_in_the_correct_namespace() {
     assert_eq!(works[1]["favorite"], false);
     assert!(works[2].get("itemId").is_none());
 }
+#[test]
+fn public_readiness_prioritizes_holds_failures_and_untranslated_fields() {
+    assert!(super::series_search("series", "auto"));
+    assert!(!super::series_search("series", "av"));
+    assert!(!super::series_search("movie", "auto"));
+    let base = json!({"external_id":"2","provider":"tmdb","fresh":true,"note":"已采集","kind":"series","meta_title":"  Title  ","meta_summary":"Summary","meta_episode_title":"Chapter","meta_episode_summary":"Plot"});
+    for (patch, stage) in [
+        (json!({"refresh_hold":"paused","claimed":true}), "paused"),
+        (json!({"refresh_failures":1}), "failed"),
+        (json!({"claimed":true}), "running"),
+        (json!({"note":"已采集，部分资料待翻译"}), "translation"),
+        (json!({"note":"已采集，分集资料待补全"}), "episode"),
+        (json!({"force_refresh":true}), "queued"),
+        (json!({"due":true}), "queued"),
+        (json!({"fresh":false}), "queued"),
+        (json!({"note":"pending"}), "unconfirmed"),
+        (json!({"provider":"local"}), "unconfirmed"),
+        (json!({"external_id":""}), "unconfirmed"),
+        (json!({"meta_title":"  "}), "missing"),
+        (json!({"meta_summary":null}), "missing"),
+        (json!({"meta_episode_title":""}), "episode"),
+        (json!({"meta_episode_summary":""}), "episode"),
+        (
+            json!({"other_fields":["genres","summary"],"other_texts":["","Summary"]}),
+            "translation",
+        ),
+        (
+            json!({"other_fields":["summary"],"other_texts":["stale"]}),
+            "done",
+        ),
+        (json!({"kind":"movie"}), "done"),
+    ] {
+        let mut row = base.clone();
+        row.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        super::readiness(&mut row);
+        assert_eq!(row["scrape"], stage, "{row}");
+        if row["kind"] == "movie" {
+            assert!(row["labels"]["episodeTitle"].is_null());
+            assert_eq!(row["labels"]["title"], "Title");
+        }
+    }
+    for (kind, season, want) in [
+        ("documentary", "", "movie"),
+        ("documentary", "1", "tv"),
+        ("series", "", "tv"),
+    ] {
+        let credit:super::OwnedCredit=serde_json::from_value(json!({"kind":kind,"external_id":"42","id":"file","season":season,"episode":"","unavailable":false,"favorite":false})).unwrap();
+        assert_eq!(credit.identity(), (want, "42"));
+    }
+}
+
+#[test]
+fn person_and_character_requests_use_distinct_sources() {
+    assert_eq!(super::Profile::Person.source(), ("tmdb", "zh-CN", "person"));
+    assert_eq!(
+        super::Profile::Character.source(),
+        ("bangumi", "zh-CN", "character")
+    );
+}

@@ -658,7 +658,7 @@ fn reviewed_episode_rejects_changed_targets_and_preserves_manual_choices() {
     }))
     .unwrap();
     assert_eq!(
-        lookup(&job, || &links).unwrap().unwrap().identity(),
+        lookup(&job, &|| &links).unwrap().unwrap().identity(),
         json!({"bid":555,"air":"2020-02-03","target":target})
     );
     for (field, value) in [
@@ -675,23 +675,23 @@ fn reviewed_episode_rejects_changed_targets_and_preserves_manual_choices() {
         let mut changed = identity.clone();
         changed[field] = value;
         job.identification = Some(changed);
-        assert!(lookup(&job, || &links).is_err(), "{field}");
+        assert!(lookup(&job, &|| &links).is_err(), "{field}");
     }
     job.identification = Some(identity);
     job.fields["bangumiId"] = json!("41");
     job.provider = "bangumi".into();
     job.external_id = "41".into();
-    assert!(lookup(&job, || &links).unwrap().is_some());
+    assert!(lookup(&job, &|| &links).unwrap().is_some());
     job.locked.push("bangumiId".into());
-    assert!(lookup(&job, || &links).unwrap().is_none());
+    assert!(lookup(&job, &|| &links).unwrap().is_none());
     job.locked.clear();
     job.automatic = false;
-    assert!(lookup(&job, || &links).unwrap().is_none());
+    assert!(lookup(&job, &|| &links).unwrap().is_none());
     job.external_id = "42".into();
     job.fields["bangumiId"] = json!("42");
-    assert!(lookup(&job, || &links).unwrap().is_some());
+    assert!(lookup(&job, &|| &links).unwrap().is_some());
     job.fields["groupId"] = json!("custom");
-    assert!(lookup(&job, || &links).unwrap().is_none());
+    assert!(lookup(&job, &|| &links).unwrap().is_none());
 }
 
 #[test]
@@ -752,6 +752,7 @@ fn linked_plot_replaces_only_the_original_film_label() {
     assert_eq!(old["summary"], "用户撰写的简介");
 }
 
+mod rules;
 mod workflow;
 
 #[test]
@@ -874,12 +875,23 @@ async fn standalone_fixture() {
     };
     let mut job = Job::new("movie", &title, "zh-TW");
     job.year = "2010".into();
+    if title == "MissingKey" {
+        assert!(
+            Client::default()
+                .lookup(Job::new("movie", "No year", "zh-TW"))
+                .await
+                .is_err()
+        );
+        job.series = "Moon".into();
+    }
     let mut client = Client::default();
     if let Ok(retries) = std::env::var("MYMEDIA_LOOKUP_RETRIES") {
         client.retries = retries.parse().unwrap();
     }
     let answer = client.lookup(job).await;
-    if title == "Moon" {
+    if title == "MissingKey" {
+        assert_eq!(answer.unwrap().unwrap().1, "Q15");
+    } else if title == "Moon" {
         let (_, _, fields) = answer.unwrap().unwrap();
         assert_eq!(fields["summary"], "少女踏上了穿越星空尋找月亮的旅程。");
     } else if title != "Down" {

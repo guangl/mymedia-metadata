@@ -73,7 +73,12 @@ def check(harness=None):
         for title, retries, attempts in [
             ("Moon", None, 2), ("Denied", 2, 1), ("Busy", 2, 1), ("Later", 2, 1),
             ("Down", 0, 1), ("Down", 2, 3),
+            ("MissingKey", 0, 0),
         ]:
+            if title == "MissingKey":
+                if not harness:
+                    continue
+                env.pop("MYMEDIA_TMDB_API_KEY")
             server.calls = Counter()
             env["MYMEDIA_LOOKUP_TEST"] = title
             cmd = ([harness, "--exact", "refresh::tests::standalone_fixture"] if harness else
@@ -88,12 +93,13 @@ def check(harness=None):
             if harness:
                 assert result.returncode == 0, (result.stdout, result.stderr)
             assert server.calls["/tmdb/search/movie"] == attempts, (server.calls, result.stderr)
-            if title == "Moon":
+            if title in ("Moon", "MissingKey"):
                 assert result.returncode == 0, (result.stderr, server.calls)
                 if not harness:
                     answer = json.loads(result.stdout)
                     assert answer and answer["fields"]["summary"] == SUMMARY, (answer, server.calls)
-                assert server.calls["/wikidata/w/api.php"] and server.calls["/tmdb/movie/37"]
+                assert server.calls["/wikidata/w/api.php"]
+                assert bool(server.calls["/tmdb/movie/37"]) == (title == "Moon")
             elif title != "Down":
                 assert (harness or result.returncode) and len(server.calls) == 1, (server.calls, result.stdout)
         server.shutdown()

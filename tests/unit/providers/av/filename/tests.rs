@@ -117,4 +117,12 @@ fn invalid_utf8_never_falls_back_to_a_different_identifier() {
     assert!(private_intake_stem(path).is_none());
     let parent = Path::new(OsStr::from_bytes(b"ABC-123-\xff/part.mkv"));
     assert!(private_code(parent).is_none());
+    assert!(super::preserved(Path::new(OsStr::from_bytes(b"bad-\xff.mp4")), false).is_none());
+}
+#[test]
+fn preserves_incoming_and_flat_names_for_their_respective_layouts() {
+    let path = Path::new("/media/ABC-123.mkv");
+    assert_eq!(super::preserved(path, true), private_intake_stem(path));
+    assert_eq!(super::preserved(path, false).as_deref(), Some("ABC-123"));
+    assert!(super::preserved(Path::new("/"), false).is_none());
 }

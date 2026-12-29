@@ -315,3 +315,24 @@ fn editing_clears_only_stale_evidence_and_preserves_manual_values_on_rematch() {
     let (_, unchanged) = super::edit_row(&row, "match", "tmdb", "1", &[], &json!({}));
     assert_eq!(unchanged, row["fields"]);
 }
+
+#[test]
+fn numeric_edits_and_untouched_title_locks_preserve_evidence() {
+    for key in [
+        "tmdbScore",
+        "imdbScore",
+        "bangumiScore",
+        "tmdbVotes",
+        "imdbVotes",
+        "bangumiVotes",
+        "season",
+        "episode",
+    ] {
+        for value in ["", "0", "10"] {
+            assert!(super::validate_edit(key, value).is_ok(), "{key}: {value}");
+        }
+    }
+    let row = json!({"fields":{"title":"A","_verifiedTitle":true},"locked":["title"]});
+    let (_, fields) = super::edit_row(&row, "edit", "", "", &[], &json!({}));
+    assert_eq!(fields["_verifiedTitle"], true);
+}

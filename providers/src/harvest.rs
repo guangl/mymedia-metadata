@@ -10,7 +10,7 @@ use crate::{
     providers::media::{Candidate, MediaKind, MediaProvider, SearchResult},
 };
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub mod manual;
@@ -226,8 +226,17 @@ impl LookupResponse {
 #[path = "../../tests/unit/providers/harvest/tests.rs"]
 mod tests;
 pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) -> Value {
+    Value::Object(patch_fields(record, season, episode, cast_fields))
+}
+
+fn patch_fields(
+    record: &Value,
+    season: &str,
+    episode: &str,
+    cast_fields: &[&str],
+) -> Map<String, Value> {
     let f = &record["fields"];
-    let mut out = json!({});
+    let mut out = Map::new();
     for (key, source) in [
         ("title", "title"),
         ("title", "title_ja"),
@@ -262,8 +271,8 @@ pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) 
         } else {
             string(val)
         };
-        if !text.is_empty() && text.len() <= 16384 && out[key].is_null() {
-            out[key] = json!(text);
+        if !text.is_empty() && text.len() <= 16384 && !out.contains_key(key) {
+            out.insert(key.into(), json!(text));
         }
     }
     let mut seen = HashSet::new();
@@ -284,12 +293,12 @@ pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) 
         .collect::<Vec<_>>()
         .join("、");
     if !actors.is_empty() && actors.len() <= 16384 {
-        out["actors"] = json!(actors);
+        out.insert("actors".into(), json!(actors));
     }
     for (key, value) in [("rating", "value"), ("votes", "count")] {
         let text = string(&f["rating"][value]);
         if !text.is_empty() {
-            out[key] = json!(text);
+            out.insert(key.into(), json!(text));
         }
     }
     if let (Ok(s), Ok(e)) = (season.parse::<u64>(), episode.parse::<u64>()) {
@@ -311,7 +320,7 @@ pub fn patch(record: &Value, season: &str, episode: &str, cast_fields: &[&str]) 
             ] {
                 let text = string(&ep[value]);
                 if !text.is_empty() {
-                    out[key] = json!(text);
+                    out.insert(key.into(), json!(text));
                 }
             }
         }
@@ -326,11 +335,27 @@ pub fn selected_patch(
     changed: bool,
     cast_fields: &[&str],
 ) -> Value {
+    Value::Object(selected_fields(
+        record,
+        info,
+        provider,
+        changed,
+        cast_fields,
+    ))
+}
+
+fn selected_fields(
+    record: &Value,
+    info: &Value,
+    provider: &str,
+    changed: bool,
+    cast_fields: &[&str],
+) -> Map<String, Value> {
     // A custom episode order cannot safely use the provider's default numbering.
     let mut fields = if string(&info[4]).is_empty() {
-        patch(record, &string(&info[0]), &string(&info[1]), cast_fields)
+        patch_fields(record, &string(&info[0]), &string(&info[1]), cast_fields)
     } else {
-        patch(record, "", "", cast_fields)
+        patch_fields(record, "", "", cast_fields)
     };
     let language = string(&info[5]);
     if provider == "av" && (language.starts_with("zh") || language.starts_with("ja")) {
@@ -339,12 +364,15 @@ pub fn selected_patch(
         } else {
             json!({"summary":info[6]})
         };
-        fields["summary"] = json!(av::private_summary(
-            &language,
-            None,
-            &record["fields"],
-            &previous
-        ));
+        fields.insert(
+            "summary".into(),
+            json!(av::private_summary(
+                &language,
+                None,
+                &record["fields"],
+                &previous
+            )),
+        );
     }
     fields
 }
@@ -474,18 +502,16 @@ pub fn apply(
     if changed && !replace {
         return None;
     }
-    let patch = selected_patch(record, &info, &provider, changed, cast_fields);
+    let patch = selected_fields(record, &info, &provider, changed, cast_fields);
     let mut fields = item["fields"].take();
     let locked = item["locked"].as_array()?;
     let protected = |key: &str| locked.iter().any(|v| v == key);
     if changed {
         fields.as_object_mut()?.retain(|k, _| protected(k));
     }
-    for (key, v) in patch.as_object()? {
-        if !protected(key)
-            && (replace || changed || fields[key].as_str().unwrap_or_default().is_empty())
-        {
-            fields[key] = v.clone();
+    for (key, v) in patch {
+        if !protected(&key) && (replace || fields[&key].as_str().unwrap_or_default().is_empty()) {
+            fields[key] = v;
         }
     }
     let complete = ["episodeTitle", "episodeSummary", "still"]

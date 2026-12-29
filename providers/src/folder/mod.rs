@@ -321,7 +321,7 @@ fn generic_file(value: &str) -> bool {
 
 pub(super) fn catalog_query(stem: &str) -> Option<String> {
     let matches = ID.captures(stem)?;
-    let id = matches.get(2)?.as_str();
+    let id = &matches[2];
     if matches[1].eq_ignore_ascii_case("bangumi") {
         crate::providers::media::bangumi::id(id).map(|id| format!("bangumi:{id}"))
     } else {

@@ -157,3 +157,40 @@ fn keeps_the_title_in_bracketed_animated_movie_releases() {
         assert_eq!(item.source_files.len(), files);
     }
 }
+#[test]
+fn bounds_folder_batches_and_rejects_unusable_relative_paths() {
+    for paths in [
+        vec![String::new(); 30001],
+        vec!["x".repeat(6 * 1024 * 1024 + 1)],
+        vec!["x".repeat(4097)],
+        vec!["n\0.mkv".into()],
+        (0..2001)
+            .map(|i| format!("TitleNumber{i}Work.mkv"))
+            .collect(),
+    ] {
+        assert!(preview_folder(paths).is_err());
+    }
+    let mut paths = vec![
+        "Moon (2010)/Moon.mkv",
+        "Moon (2010)/Moon.mkv",
+        "README",
+        ".hidden.mkv",
+        "Extras/Movie.mkv",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    paths.extend((0..24).map(|i| format!("{}.mkv", "!".repeat(i + 1))));
+    let batch = preview_folder(paths).unwrap();
+    assert_eq!(batch.works.len(), 1);
+    assert_eq!(batch.skipped, 27);
+    assert_eq!(batch.unrecognized.len(), 20);
+    assert_eq!(
+        super::split_search_year("Moon (2010)"),
+        ("Moon", Some(2010))
+    );
+    assert_eq!(super::split_search_year("Moon"), ("Moon", None));
+    assert!(super::clean_title(&"A".repeat(170)).is_none());
+    assert!(!super::release_title("[Group][1080p][Extra] Film").is_empty());
+    assert!(!super::release_title("[Video] Film").is_empty());
+}

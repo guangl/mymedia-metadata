@@ -89,19 +89,26 @@ pub fn missing_fields(fields: &Value, locks: &[String], episode: bool) -> Vec<&'
 }
 
 pub fn summary_sources(fields: &mut Value, source: &Value, locks: &[String]) {
+    let Some(fields) = fields.as_object_mut() else {
+        return;
+    };
     for (key, tag) in [
         ("summary", "_summarySource"),
         ("episodeSummary", "_episodeSummarySource"),
     ] {
         if locks.iter().any(|lock| lock == key)
-            || (!source[tag].is_object() && !fields[tag].is_object())
+            || (!source[tag].is_object() && !fields.get(tag).is_some_and(Value::is_object))
         {
             continue;
         }
-        let current = string(&fields[key]);
-        let translated = !current.is_empty() && fields["_machine"][key] == current;
+        let current = fields.get(key).map(string).unwrap_or_default();
+        let translated =
+            !current.is_empty() && fields.get("_machine").is_some_and(|m| m[key] == current);
         let original = if translated {
-            string(&fields["_machineSource"][key])
+            fields
+                .get("_machineSource")
+                .map(|m| string(&m[key]))
+                .unwrap_or_default()
         } else {
             current
         };
@@ -111,8 +118,8 @@ pub fn summary_sources(fields: &mut Value, source: &Value, locks: &[String]) {
         }
         if let Some(mut origin) = source[tag].as_object().cloned() {
             origin.insert("translated".into(), json!(translated));
-            fields[tag] = Value::Object(origin);
-        } else if let Some(fields) = fields.as_object_mut() {
+            fields.insert(tag.into(), Value::Object(origin));
+        } else {
             fields.remove(tag);
         }
     }
@@ -126,7 +133,7 @@ pub async fn complete(host: &impl Host, job: &mut Job, source: &Value) {
     if missing.is_empty() {
         return;
     }
-    let mut evidence = json!({});
+    let mut evidence = serde_json::Map::new();
     for key in [
         "title",
         "original",
@@ -142,30 +149,30 @@ pub async fn complete(host: &impl Host, job: &mut Job, source: &Value) {
     ] {
         let text = string(&source[key]);
         if !text.is_empty() && !job.locked.iter().any(|k| k == key) {
-            evidence[key] = json!(text.chars().take(2400).collect::<String>());
+            evidence.insert(
+                key.into(),
+                json!(text.chars().take(2400).collect::<String>()),
+            );
         }
     }
     // Series-level tags and genres must not vary with the episode being scanned.
-    if !missing.iter().any(|key| key.starts_with("episode"))
-        && let Some(map) = evidence.as_object_mut()
-    {
-        map.remove("episodeTitle");
-        map.remove("episodeSummary");
-        map.remove("seasonTitle");
+    if !missing.iter().any(|key| key.starts_with("episode")) {
+        evidence.remove("episodeTitle");
+        evidence.remove("episodeSummary");
+        evidence.remove("seasonTitle");
     }
-    if evidence == json!({}) {
+    if evidence.is_empty() {
         return;
     }
-    if let Some(reply) = host.complete_fields(job, evidence, &missing).await {
+    if let Some(reply) = host
+        .complete_fields(job, Value::Object(evidence), &missing)
+        .await
+    {
         for key in missing {
             let Some(text) = reply[key].as_str().map(str::trim) else {
                 continue;
             };
-            let limit = if key.ends_with("Summary") || key == "summary" {
-                2400
-            } else {
-                160
-            };
+            let limit = if key == "summary" { 2400 } else { 160 };
             if !plausible_translation(&job.language, text)
                 || text.chars().count() > limit
                 || ordinal(text)

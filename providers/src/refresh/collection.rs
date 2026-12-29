@@ -255,7 +255,7 @@ async fn collect_native<'a>(
     if job.kind == "movie" && job.provider == "av" {
         return private_work(host, job).await;
     }
-    if let Some(link) = mapping::lookup(job, || host.links())? {
+    if let Some(link) = mapping::lookup(job, &|| host.links())? {
         let verified = job.automatic
             && job
                 .identification

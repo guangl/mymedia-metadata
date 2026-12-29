@@ -106,3 +106,10 @@ fn resolves_official_then_cached_and_preserves_chinese_script_normalization() {
     assert_eq!(missing[1].0, "genres");
     assert_eq!(missing[0].0, "episodeTitle");
 }
+#[test]
+fn already_localized_descriptions_need_no_translation_request() {
+    let t=Texts::from([("summary".into(),"In the early morning the children walked all the way to school before the storm arrived and the roads were closed.".into())]);
+    let (ready, missing) = prepare_fields("en", &t, &Translations::new(), &Translations::new());
+    assert_eq!(ready, t);
+    assert!(missing.is_empty());
+}

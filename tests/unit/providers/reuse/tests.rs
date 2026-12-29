@@ -2,12 +2,16 @@ use super::{Recent, api_error, digest};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+async fn failed_fetch() -> Result<Option<String>, ()> {
+    Err(())
+}
+
 #[tokio::test]
 async fn shares_success_only_and_separates_inputs() {
     let owner = Recent::default();
     let key = digest(&[b"one", b"two"]);
     assert_ne!(key, digest(&[b"onet", b"wo"]));
-    assert!(owner.recent(key, async { Err(()) }).await.is_err());
+    assert!(owner.recent(key, failed_fetch()).await.is_err());
     assert_eq!(
         owner
             .recent(key, async { Ok::<_, ()>(Some("invalid".to_owned())) })
@@ -25,12 +29,7 @@ async fn shares_success_only_and_separates_inputs() {
     let (a, b) = tokio::join!(owner.recent(key, fetch()), owner.recent(key, fetch()));
     assert_eq!(a.unwrap(), b.unwrap());
     assert_eq!(count.load(Ordering::Relaxed), 1);
-    assert!(
-        Recent::default()
-            .recent(key, async { Err(()) })
-            .await
-            .is_err()
-    );
+    assert!(Recent::default().recent(key, failed_fetch()).await.is_err());
 }
 
 #[tokio::test]
@@ -57,7 +56,7 @@ async fn successful_http_responses_with_api_errors_do_not_poison_later_attempts(
                 .await,
             Ok(Some(valid))
         );
-        assert!(owner.recent(key, async { Err(()) }).await.is_ok());
+        assert!(owner.recent(key, failed_fetch()).await.is_ok());
     }
     assert!(!api_error(
         &json!({"error":null,"errors":[],"status":"Released"})
@@ -76,9 +75,9 @@ async fn shares_temporary_negative_results_without_masking_other_inputs() {
         owner.recent(key, async { Ok::<_, ()>(None) }).await,
         Ok(None)
     );
-    assert_eq!(owner.recent(key, async { Err(()) }).await, Ok(None));
+    assert_eq!(owner.recent(key, failed_fetch()).await, Ok(None));
     let other = digest(&[b"completion", b"other"]);
-    assert!(owner.recent(other, async { Err(()) }).await.is_err());
+    assert!(owner.recent(other, failed_fetch()).await.is_err());
 }
 
 #[tokio::test]
@@ -111,4 +110,25 @@ async fn evicts_by_count_and_bytes_and_bypasses_scalars() {
         fetch(i, body).await.unwrap();
         assert_eq!(fetch(i, "{}".into()).await.unwrap().unwrap(), "{}");
     }
+}
+
+#[tokio::test]
+async fn a_failed_fill_can_be_retried_then_served_without_fetching() {
+    let owner = Recent::default();
+    let key = digest(&[b"retry"]);
+    let calls = AtomicUsize::new(0);
+    for (response, expected) in [
+        (Err(()), Err(())),
+        (Ok(Some("[]".to_owned())), Ok(Some("[]".to_owned()))),
+        (Err(()), Ok(Some("[]".to_owned()))),
+    ] {
+        let result = owner
+            .recent(key, async {
+                calls.fetch_add(1, Ordering::Relaxed);
+                response
+            })
+            .await;
+        assert_eq!(result, expected);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

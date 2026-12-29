@@ -60,6 +60,11 @@ fn close(a: &str, b: &str) -> bool {
     }
 }
 
+fn chapter_end(base: i32, count: i32, length: usize) -> Option<i32> {
+    base.checked_add(count)
+        .filter(|&end| end as usize <= length)
+}
+
 pub(super) fn infer(facts: Vec<Fact>, season: i32, episode: i32) -> Vec<[u32; 2]> {
     let mut guide = HashMap::new();
     let mut subjects = HashMap::<u32, Subject>::new();
@@ -157,12 +162,9 @@ pub(super) fn infer(facts: Vec<Fact>, season: i32, episode: i32) -> Vec<[u32; 2]
         else {
             continue;
         };
-        let Some(end) = base.checked_add(count) else {
+        let Some(end) = chapter_end(base, count, guide.len()) else {
             continue;
         };
-        if end as usize > guide.len() {
-            continue;
-        }
         let valid = subject.episodes.iter().all(
             |&Broadcast {
                  pos,

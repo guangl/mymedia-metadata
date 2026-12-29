@@ -1,5 +1,5 @@
 use super::series_job;
-use crate::refresh::preview;
+use crate::refresh::{client::Client, preview};
 use crate::{
     refresh::{
         Collected, Host, Job, Links, Preparation, Sidecar,
@@ -16,64 +16,133 @@ use connectrpc::{ConnectError, ErrorCode};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Mutex};
 
+mod remote;
+
 #[derive(Default)]
 struct Fixture {
     links: Links,
+    backend: Option<Client>,
+    unavailable: &'static str,
+    xml: Option<&'static str>,
+    reverse: Vec<[u32; 2]>,
+    dates: Vec<String>,
+    chapters: usize,
+    saved: Option<Value>,
+    fail_related: bool,
+    deny_second_subject: bool,
+    empty_error: bool,
+    fail_dates: bool,
+    private_fields: Option<Value>,
+    private: Option<bool>,
+    choice: Option<Choice>,
+    completion: Option<Value>,
+    pending: bool,
+    art: bool,
+    size: Option<(usize, usize)>,
     calls: Mutex<Vec<String>>,
 }
 
 impl Host for Fixture {
-    fn source(&self, name: &str, _: &str, _: String) -> Result<Source> {
-        self.calls.lock().unwrap().push(name.to_owned());
+    fn source(&self, name: &str, lang: &str, kind: String) -> Result<Source> {
+        let mut calls = self.calls.lock().unwrap();
+        if self.deny_second_subject && name == "bangumi" && calls.iter().any(|v| v == "bangumi") {
+            return Err(ConnectError::unavailable("second request"));
+        }
+        calls.push(name.to_owned());
+        if self.unavailable == name {
+            return Err(ConnectError::invalid_argument("not configured"));
+        }
+        if let Some(client) = &self.backend {
+            return client.source(name, lang, kind);
+        }
         Err(ConnectError::new(ErrorCode::Unavailable, "offline"))
     }
-    fn attach(&self, _: Source) -> Source {
-        panic!("unexpected external request")
+    fn attach(&self, src: Source) -> Source {
+        self.backend.as_ref().unwrap().attach(src)
     }
-    async fn import_cover(&self, _: &str) -> Option<String> {
-        Some("local-cover".into())
+    async fn import_cover(&self, url: &str) -> Option<String> {
+        (!url.ends_with("missing.jpg")).then(|| "local-cover".into())
     }
     fn links(&self) -> &Links {
         &self.links
     }
     fn ai_enabled(&self, _: &str) -> bool {
-        false
+        self.choice.is_some() || self.completion.is_some()
     }
     async fn sidecar(&self, _: &str) -> Sidecar {
-        Sidecar::Missing
+        match self.xml {
+            None => Sidecar::Missing,
+            Some("") => Sidecar::Unreadable,
+            Some(s) => Sidecar::Xml(s.into()),
+        }
     }
     async fn reverse(&self, _: i32, _: i32, _: i32) -> Result<Vec<[u32; 2]>> {
-        Ok(vec![])
+        if self.empty_error {
+            let mut e = ConnectError::unavailable("error");
+            e.message = None;
+            return Err(e);
+        }
+        if self.fail_related {
+            return Err(ConnectError::unavailable("reverse"));
+        }
+        Ok(self.reverse.clone())
     }
     async fn chapters(&self, _: &Job, _: i32, _: i32, _: i32) -> Result<Vec<Fact>> {
-        Ok(vec![])
+        if self.chapters > 2 {
+            return Err(ConnectError::unavailable("chapters"));
+        }
+        Ok(remote::facts(self.chapters))
     }
     async fn air_dates(&self, _: &str, _: i32, _: u32) -> Result<Vec<String>> {
-        Ok(vec![])
+        if self.fail_dates {
+            return Err(ConnectError::unavailable("dates"));
+        }
+        Ok(self.dates.clone())
     }
     async fn prepared(&self, _: &str, _: &str, _: &str, _: &str) -> Option<Value> {
-        None
+        self.saved.clone()
     }
     async fn private_movie(&self, _: &str, _: &Value, _: &str) -> Result<Option<Collected>> {
+        if self.empty_error {
+            let mut e = ConnectError::unavailable("error");
+            e.message = None;
+            return Err(e);
+        }
+        match self.private {
+            Some(true) => return Err(ConnectError::unavailable("private")),
+            Some(false) => return Ok(None),
+            None => {}
+        }
         Ok(Some((
             "av".into(),
             "ABC-123".into(),
-            json!({"title":"Local","poster":"local-cover"}),
+            self.private_fields
+                .clone()
+                .unwrap_or_else(|| json!({"title":"Local","poster":"local-cover"})),
         )))
     }
     async fn suggest(&self, _: &Job, _: bool, _: Vec<(&str, Vec<Candidate>)>) -> Option<Choice> {
-        panic!("AI disabled")
+        self.choice.clone()
     }
     async fn complete_fields(&self, _: &Job, _: Value, _: &[&str]) -> Option<Value> {
-        panic!("AI disabled")
+        self.completion.clone()
     }
     async fn relations(&self, _: &Source, _: &str) -> Result<()> {
+        if self.fail_related {
+            return Err(ConnectError::unavailable("related"));
+        }
         Ok(())
     }
     async fn collection(&self, _: &Source, _: &Value) -> Result<()> {
+        if self.fail_related {
+            return Err(ConnectError::unavailable("related"));
+        }
         Ok(())
     }
     async fn guide(&self, _: &Source, _: &str, _: &str, _: &str, _: &Value) -> Result<()> {
+        if self.fail_related {
+            return Err(ConnectError::unavailable("related"));
+        }
         Ok(())
     }
 }
@@ -83,19 +152,40 @@ impl Images for Fixture {
         "frame".into()
     }
     async fn episode_frame(&self, _: &Job) -> Option<String> {
-        Some("still".into())
+        (!self.art).then(|| "still".into())
     }
     async fn local(&self, _: &Job, kind: Image) -> Option<String> {
+        if self.art {
+            return matches!(kind, Image::Logo).then(|| "logo".into());
+        }
         matches!(kind, Image::Poster).then(|| "local-cover".into())
     }
-    async fn remote(&self, _: &str) -> Option<(usize, String)> {
-        panic!("unexpected image download")
+    async fn remote(&self, url: &str) -> Option<(usize, String)> {
+        assert!(self.art);
+        if url.ends_with("missing.jpg") {
+            return None;
+        }
+        Some((
+            if url.ends_with("big.jpg") {
+                1500
+            } else if url.ends_with("medium.jpg") {
+                1000
+            } else {
+                400
+            },
+            "remote".into(),
+        ))
     }
-    async fn width(&self, _: &str) -> usize {
-        500
+    async fn width(&self, path: &str) -> usize {
+        match path {
+            "wide-1440-q90-v1.webp" => 1500,
+            "small-1440-q90-v1.webp" => 300,
+            "local-cover" if self.art => 800,
+            _ => 500,
+        }
     }
     async fn size(&self, _: &str) -> (usize, usize) {
-        (1200, 800)
+        self.size.unwrap_or((1200, 800))
     }
     fn is_poster(&self, url: &str) -> bool {
         url == "local-cover"
@@ -105,7 +195,7 @@ impl Images for Fixture {
 impl RefreshHost for Fixture {
     type Permit = ();
     async fn translate(&self, _: &mut Job, _: &str, _: &Value) -> (Option<()>, bool) {
-        (None, false)
+        (None, self.pending)
     }
     fn today(&self) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()

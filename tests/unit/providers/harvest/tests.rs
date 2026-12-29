@@ -411,3 +411,4 @@ fn filters_library_before_expanding_a_selection() {
         assert!(super::library_filter(&query).is_none());
     }
 }
+mod application;

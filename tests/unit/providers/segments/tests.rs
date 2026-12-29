@@ -190,3 +190,42 @@ async fn rejects_interrupted_responses_and_absent_candidates() {
     let url = truncated_response().await;
     assert!(get(&url, &[]).await.is_none());
 }
+#[test]
+fn identity_merges_only_consistent_series_ids_inside_the_library() {
+    let mut item = super::Identity {
+        root: "/lib".into(),
+        path: "/lib/Show [TMDBid=42]/Season {tvdb-99}/a.mkv".into(),
+        ..Default::default()
+    }
+    .normalized();
+    assert_eq!(item.tmdb, "42");
+    assert_eq!(item.tvdb, "99");
+    assert!(item.needs_sidecar());
+    for invalid in [
+        "<broken",
+        "<movie><imdbid>tt1234567</imdbid></movie>",
+        "<tvshow><tmdbid>22</tmdbid><imdbid>tt1234567</imdbid></tvshow>",
+    ] {
+        item.nfo(invalid);
+        assert!(item.imdb.is_empty());
+    }
+    item.nfo("<tvshow><title>A</title><uniqueid type='imdb'>tt1234567</uniqueid><tvdbid>99</tvdbid><tmdbid>42</tmdbid></tvshow>");
+    assert!(!item.needs_sidecar());
+    let mut empty = super::Identity {
+        path: "/outer/[tmdb-44]/a.mkv".into(),
+        root: "/other".into(),
+        ..Default::default()
+    }
+    .normalized();
+    assert!(empty.tmdb.is_empty());
+    empty.nfo("<tvshow><imdbid>tt1234567</imdbid><tvdbid>3</tvdbid><tmdbid>7</tmdbid></tvshow>");
+    assert_eq!(empty.imdb, "tt1234567");
+    assert_eq!(empty.tmdb, "7");
+    assert_eq!(empty.tvdb, "3");
+    empty.path = "/file.mkv".into();
+    empty.root = "/".into();
+    empty.folder_tags();
+    empty.nfo("<tvshow><imdbid>tt9999999</imdbid></tvshow>");
+    empty.add("imdb", "tt9999999");
+    assert_eq!(empty.imdb, "tt1234567");
+}

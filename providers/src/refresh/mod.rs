@@ -151,7 +151,11 @@ pub fn bangumi_hint<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 }
 
 fn path_id<'a>(path: &'a str, root: &str, tag: &Regex, provider: &str) -> Option<&'a str> {
-    let relative = Path::new(path).strip_prefix(root).ok()?.to_str()?;
+    let relative = Path::new(path)
+        .strip_prefix(root)
+        .ok()?
+        .to_str()
+        .unwrap_or_default();
     let mut ids = tag
         .captures_iter(relative)
         .map(|m| m.get(1).unwrap().as_str());

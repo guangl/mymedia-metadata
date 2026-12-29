@@ -64,10 +64,7 @@ impl Links {
 }
 // A file identity takes precedence over a season-wide rule. Never silently
 // fall through to a different episode if a reviewed upstream link disappears.
-pub(super) fn lookup<'a>(
-    job: &Job,
-    links: impl FnOnce() -> &'a Links,
-) -> LookupResult<Option<Link>> {
+pub(super) fn lookup<'a>(job: &Job, links: &dyn Fn() -> &'a Links) -> LookupResult<Option<Link>> {
     if job.kind != "anime"
         || job.fields["mediaType"] == "movie"
         || !string(&job.fields["groupId"]).is_empty()

@@ -132,6 +132,8 @@ rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,
 | [片头片尾](providers/src/segments/) | 查询 IntroDB 与 TheIntroDB，核对季集、合并时间范围并判断本地证据是否一致 |
 | [订阅查询](providers/src/subscriptions.rs) | 作品关系、人物与季集等只读操作 |
 | [单元测试](tests/unit/) | 服务入口与来源查询库 |
+| [手动采集](tests/unit/providers/harvest/application.rs) 和 [刷新规则](tests/unit/providers/refresh/rules.rs) | 验证锁定字段、来源绑定、预览与翻译归属 |
+| [本地模拟服务](tests/unit/providers/refresh/workflow/remote.rs)、[分集映射](tests/unit/providers/refresh/workflow/remote/episodes.rs) 和 [刷新流程](tests/unit/providers/refresh/workflow/remote/refresh.rs) | 使用回环地址模拟 ConnectRPC，验证独立客户端和宿主调用的匹配、降级与重试行为 |
 | [契约测试](tests/contract.py) | 在本机模拟来源并验证服务响应 |
 
 ## 验证
