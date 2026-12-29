@@ -21,6 +21,7 @@ async fn fixture(provider: &str, router: Router) -> Source {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Source {
         name: provider.into(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

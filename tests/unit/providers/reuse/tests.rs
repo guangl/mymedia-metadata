@@ -1,14 +1,16 @@
-use super::{api_error, digest, recent};
+use super::{Recent, api_error, digest};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
 async fn shares_success_only_and_separates_inputs() {
+    let owner = Recent::default();
     let key = digest(&[b"one", b"two"]);
     assert_ne!(key, digest(&[b"onet", b"wo"]));
-    assert!(recent(key, async { Err(()) }).await.is_err());
+    assert!(owner.recent(key, async { Err(()) }).await.is_err());
     assert_eq!(
-        recent(key, async { Ok::<_, ()>(Some("invalid".to_owned())) })
+        owner
+            .recent(key, async { Ok::<_, ()>(Some("invalid".to_owned())) })
             .await
             .unwrap()
             .unwrap(),
@@ -20,13 +22,20 @@ async fn shares_success_only_and_separates_inputs() {
         tokio::task::yield_now().await;
         Ok::<_, ()>(Some("{}".to_owned()))
     };
-    let (a, b) = tokio::join!(recent(key, fetch()), recent(key, fetch()));
+    let (a, b) = tokio::join!(owner.recent(key, fetch()), owner.recent(key, fetch()));
     assert_eq!(a.unwrap(), b.unwrap());
     assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert!(
+        Recent::default()
+            .recent(key, async { Err(()) })
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
 async fn successful_http_responses_with_api_errors_do_not_poison_later_attempts() {
+    let owner = Recent::default();
     for error in [
         json!({"error":{"code":"maxlag"}}),
         json!({"errors":[{"code":"ratelimited"}]}),
@@ -36,15 +45,19 @@ async fn successful_http_responses_with_api_errors_do_not_poison_later_attempts(
         let body = error.to_string();
         let key = digest(&[body.as_bytes()]);
         assert_eq!(
-            recent(key, async { Ok::<_, ()>(Some(body.clone())) }).await,
+            owner
+                .recent(key, async { Ok::<_, ()>(Some(body.clone())) })
+                .await,
             Ok(Some(body))
         );
         let valid = r#"{"results":[]}"#.to_owned();
         assert_eq!(
-            recent(key, async { Ok::<_, ()>(Some(valid.clone())) }).await,
+            owner
+                .recent(key, async { Ok::<_, ()>(Some(valid.clone())) })
+                .await,
             Ok(Some(valid))
         );
-        assert!(recent(key, async { Err(()) }).await.is_ok());
+        assert!(owner.recent(key, async { Err(()) }).await.is_ok());
     }
     assert!(!api_error(
         &json!({"error":null,"errors":[],"status":"Released"})
@@ -57,15 +70,20 @@ async fn successful_http_responses_with_api_errors_do_not_poison_later_attempts(
 
 #[tokio::test]
 async fn shares_temporary_negative_results_without_masking_other_inputs() {
+    let owner = Recent::default();
     let key = digest(&[b"completion", b"no-response"]);
-    assert_eq!(recent(key, async { Ok::<_, ()>(None) }).await, Ok(None));
-    assert_eq!(recent(key, async { Err(()) }).await, Ok(None));
+    assert_eq!(
+        owner.recent(key, async { Ok::<_, ()>(None) }).await,
+        Ok(None)
+    );
+    assert_eq!(owner.recent(key, async { Err(()) }).await, Ok(None));
     let other = digest(&[b"completion", b"other"]);
-    assert!(recent(other, async { Err(()) }).await.is_err());
+    assert!(owner.recent(other, async { Err(()) }).await.is_err());
 }
 
 #[tokio::test]
 async fn evicts_by_count_and_bytes_and_bypasses_scalars() {
+    let owner = Recent::default();
     for error in [json!(null), json!(false), json!(0), json!("")] {
         assert!(!api_error(&json!({"error":error})));
     }
@@ -74,7 +92,7 @@ async fn evicts_by_count_and_bytes_and_bypasses_scalars() {
         bytes[1] = i;
         blake3::Hash::from_bytes(bytes)
     };
-    let fetch = |i, body: String| recent(key(i), async move { Ok::<_, ()>(Some(body)) });
+    let fetch = |i, body: String| owner.recent(key(i), async move { Ok::<_, ()>(Some(body)) });
     for i in 0..33 {
         fetch(i, "[]".into()).await.unwrap();
     }

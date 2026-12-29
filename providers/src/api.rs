@@ -179,7 +179,7 @@ impl Endpoint {
             .body(input.encode_to_vec())
     }
 
-    pub(crate) fn scope(&self) -> Vec<u8> {
+    pub fn scope(&self) -> Vec<u8> {
         crate::reuse::digest(&[self.url.as_str().as_bytes(), self.token.as_bytes()])
             .as_bytes()
             .to_vec()

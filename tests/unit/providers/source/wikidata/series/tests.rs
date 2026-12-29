@@ -18,6 +18,7 @@ fn source(provider: &str, base: &str) -> Source {
         kind: "tv".into(),
         base: base.into(),
         key: String::new(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

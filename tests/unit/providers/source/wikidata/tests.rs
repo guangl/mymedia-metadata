@@ -169,6 +169,7 @@ async fn established_wikidata_id_uses_the_same_entity_in_the_library_language() 
     let source = Source {
         name: "wikidata".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -215,6 +216,7 @@ async fn only_a_single_wikidata_hit_can_use_the_entity_download_after_an_outage(
     let source = Source {
         name: "wikidata".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -279,6 +281,7 @@ async fn movie_search_rejects_ambiguous_or_incomplete_batches() {
     let source = Source {
         name: "wikidata".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -363,6 +366,7 @@ async fn rejects_partial_counts_malformed_hits_and_unavailable_entities() {
         lang: "zh-CN".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
         batch: None,
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -464,6 +468,7 @@ async fn remote_wikidata_uses_only_the_required_fields_for_movies_aliases_and_ti
         lang: "zh-CN".into(),
         base: base.clone(),
         batch: None,
+        responses: Default::default(),
         executor: None,
         refresh: None,
         key: String::new(),

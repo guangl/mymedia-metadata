@@ -15,6 +15,7 @@ use remote::Action;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use shared::Responses;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -89,6 +90,7 @@ pub struct Candidate {
 
 #[derive(Clone)]
 pub struct Source {
+    responses: Responses,
     pub name: String,
     executor: Option<Arc<dyn Executor>>,
     pub refresh: Option<bool>,
@@ -315,6 +317,11 @@ impl Source {
         Ok(Self::configured(name, lang, kind, provider.base(), key))
     }
 
+    pub fn with_responses(mut self, responses: Responses) -> Self {
+        self.responses = responses;
+        self
+    }
+
     pub fn with_executor(
         mut self,
         executor: Arc<dyn Executor>,
@@ -346,6 +353,7 @@ impl Source {
         let source = Self {
             name: name.into(),
             executor: None,
+            responses: Responses::default(),
             refresh: None,
             endpoint: Ok(None),
             batch: None,

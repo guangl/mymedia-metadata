@@ -103,6 +103,7 @@ impl Source {
 
         let mut wiki = Self::series_wikidata(&self.lang);
         wiki.batch = self.batch.clone();
+        wiki.responses = self.responses.clone();
         wiki.executor = self.executor.clone();
         wiki.refresh = self.refresh;
         self.tvmaze_by_alias(&wiki, title, year).await

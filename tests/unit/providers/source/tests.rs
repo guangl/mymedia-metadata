@@ -36,6 +36,7 @@ async fn fixture(provider: &str, kind: &str, routes: Router) -> Source {
         key: String::new(),
         lang: "zh-CN".into(),
         kind: kind.into(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

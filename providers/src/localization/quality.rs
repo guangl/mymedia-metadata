@@ -1,12 +1,8 @@
 use crate::fields::tagged_chinese;
-use std::{
-    collections::BTreeMap,
-    sync::{LazyLock, Mutex},
-};
+use std::sync::LazyLock;
 use whatlang::{Detector, Lang};
 
 // Script alone cannot distinguish the Latin languages offered for subtitles.
-// Only cache a content digest and the detector's answer, never catalogue text.
 fn prose_language(text: &str) -> Option<Lang> {
     static LATIN: LazyLock<Detector> = LazyLock::new(|| {
         Detector::with_allowlist(vec![
@@ -18,20 +14,10 @@ fn prose_language(text: &str) -> Option<Lang> {
             Lang::Por,
         ])
     });
-    static KNOWN: Mutex<BTreeMap<[u8; 32], Option<Lang>>> = Mutex::new(BTreeMap::new());
-    let key = *blake3::hash(text.as_bytes()).as_bytes();
-    let mut known = KNOWN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if known.len() >= 2048 {
-        known.clear();
-    }
-    *known.entry(key).or_insert_with(|| {
-        LATIN
-            .detect(text)
-            .filter(|info| info.is_reliable())
-            .map(|info| info.lang())
-    })
+    LATIN
+        .detect(text)
+        .filter(|info| info.is_reliable())
+        .map(|info| info.lang())
 }
 
 // A source may have supplied prose without a matching translation service.

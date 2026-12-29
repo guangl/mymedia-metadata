@@ -1,32 +1,11 @@
-use super::{Choice, Completion, Decisions, Hit, Model, decision, suggest};
+use super::{Choice, Completion, Hit, Model, suggest};
 use crate::{
     ai::tests::{Fixture, client, in_child, isolated},
     providers::media::MediaProvider,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use std::{
-    net::TcpListener,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-#[test]
-fn decision_cache_reuses_full_entries_and_expires_old_choices() {
-    let mut decisions = Decisions::new();
-    let key = |n: u16| blake3::hash(&n.to_be_bytes());
-    let first = decision(&mut decisions, key(0));
-    for n in 1..512 {
-        decision(&mut decisions, key(n));
-    }
-    assert_eq!(decisions.len(), 512);
-    assert!(Arc::ptr_eq(&first, &decision(&mut decisions, key(0))));
-    decision(&mut decisions, key(512));
-    assert_eq!(decisions.len(), 1);
-    let old = decision(&mut decisions, key(512));
-    decisions.get_mut(&key(512)).unwrap().0 = Instant::now() - Duration::from_secs(301);
-    assert!(!Arc::ptr_eq(&old, &decision(&mut decisions, key(512))));
-}
+use std::{net::TcpListener, time::Duration};
 
 fn candidates() -> Vec<(&'static str, Vec<Hit>)> {
     let hit = |id: &str, year: &str| Hit {
@@ -52,9 +31,10 @@ fn assert_loopback() {
 }
 
 #[tokio::test]
-async fn concurrent_matches_share_evidence_but_respect_library_year_and_provider_order() {
+async fn concurrent_matches_are_independent_and_respect_year_and_provider_order() {
     if !in_child() {
         let fixture = Fixture::chat([
+            json!({"index":1,"confident":true}),
             json!({"index":1,"confident":true}),
             json!({"index":0,"confident":true}),
             json!({"index":2,"confident":true}),
@@ -64,7 +44,7 @@ async fn concurrent_matches_share_evidence_but_respect_library_year_and_provider
         .await;
         fixture.automatic().await;
         let requests = fixture.requests();
-        assert_eq!(requests.len(), 5);
+        assert_eq!(requests.len(), 6);
         let input: Value =
             serde_json::from_str(requests[0].1["messages"][1]["content"].as_str().unwrap())
                 .unwrap();

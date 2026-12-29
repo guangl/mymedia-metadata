@@ -6,7 +6,7 @@ use connectrpc::{ConnectError, ErrorCode};
 use reqwest::{Request, RequestBuilder};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::OnceCell;
 
@@ -42,7 +42,9 @@ struct Entry {
     response: Response,
 }
 type Cache = HashMap<blake3::Hash, Entry>;
-static RESPONSES: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+/// Scope is selected by the caller. Standalone requests never share a map.
+#[derive(Clone, Default)]
+pub struct Responses(Arc<Mutex<Cache>>);
 
 fn slot(cache: &mut Cache, key: blake3::Hash, since: Instant, due: Instant) -> Response {
     if let Some(entry) = cache.get(&key)
@@ -209,7 +211,7 @@ impl Source {
         } else {
             *due
         };
-        let response = slot(&mut RESPONSES.lock().unwrap(), key, since, *due);
+        let response = slot(&mut self.responses.0.lock().unwrap(), key, since, *due);
         if let Some(Ok((value, _))) = response.get() {
             return checked(value.clone());
         }
@@ -225,7 +227,7 @@ impl Source {
             .await;
         if matches!(result, Err((_, e)) if !matches!(e.code, ErrorCode::DeadlineExceeded | ErrorCode::Unavailable | ErrorCode::NotFound))
         {
-            let mut cache = RESPONSES.lock().unwrap();
+            let mut cache = self.responses.0.lock().unwrap();
             if cache
                 .get(&key)
                 .is_some_and(|e| Arc::ptr_eq(&response, &e.response))
@@ -233,7 +235,7 @@ impl Source {
                 cache.remove(&key);
             }
         }
-        trim(&mut RESPONSES.lock().unwrap());
+        trim(&mut self.responses.0.lock().unwrap());
         let (value, _) = result.as_ref().map_err(|(_, e)| e.clone())?;
         checked(value.clone())
     }

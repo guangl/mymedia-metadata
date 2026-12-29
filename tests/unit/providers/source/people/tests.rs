@@ -22,6 +22,7 @@ pub(in crate::source) async fn fixture(provider: &str, routes: Router) -> Source
         key: "fixture-token".into(),
         lang: "zh-CN".into(),
         kind: "tv".into(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

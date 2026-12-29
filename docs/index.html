@@ -47,8 +47,8 @@ docker run --rm -d --name mymedia-metadata --cap-drop ALL \
 </section>
 <section id="auth">
   <h2>服务地址与鉴权</h2>
-  <p>在片屿或订阅服务中设置 <code>MYMEDIA_METADATA_URL=http://127.0.0.1:8789</code> 和相同的 <code>MYMEDIA_METADATA_TOKEN</code>。只填写根地址。不同容器之间请使用所在网络的服务名。</p>
-  <p>所有业务接口都使用 Bearer 令牌，调用者共享来源凭据和缓存。检索词和作品编号会发送到选中的来源。请仅向可信客户端开放，跨主机使用 HTTPS。</p>
+  <p>在片屿主服务中设置 <code>MYMEDIA_METADATA_URL=http://127.0.0.1:8789</code> 和相同的 <code>MYMEDIA_METADATA_TOKEN</code>。只填写根地址。不同容器之间请使用所在网络的服务名。</p>
+  <p>所有业务接口都使用 Bearer 令牌，调用者共享来源凭据。跨请求缓存由片屿主服务管理。检索词和作品编号会发送到选中的来源。请仅向可信客户端开放，跨主机使用 HTTPS。</p>
   <div class="snippet"><div class="bar">Shell<button class="copy" type="button">复制</button></div><pre tabindex="0"><code>curl -i http://127.0.0.1:8789/health</code></pre></div>
   <p>预期返回 204，无响应正文。健康检查只确认进程可达，不验证来源凭据。</p>
 </section>

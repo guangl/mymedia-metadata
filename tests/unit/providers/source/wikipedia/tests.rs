@@ -135,6 +135,7 @@ async fn chinese_episode_uses_public_ids_only_and_shares_all_requests_for_the_se
         lang: lang.to_owned(),
         kind: "tv".into(),
         key: String::new(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -291,6 +292,7 @@ async fn supplements_a_wikidata_label_only_when_the_article_links_back() {
     let source = Source {
         name: "wikipedia".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -408,6 +410,7 @@ async fn reads_an_exact_episode_with_permalink_license_and_no_authorization() {
     let source = Source {
         name: "wikipedia".into(),
         base: format!("http://{}", listener.local_addr().unwrap()),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

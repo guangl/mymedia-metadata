@@ -1,4 +1,4 @@
-use super::{Failure, download_text, request_text};
+use super::{Failure, request_text};
 use axum::{
     Router,
     http::{HeaderMap, HeaderValue, Response, StatusCode, Uri},
@@ -18,7 +18,7 @@ async fn handles_timeouts_request_errors_and_uncacheable_streams() {
         .unwrap();
     for host in ["r18.dev", "www.javdatabase.com", "javdb.com", "s1s1s1.com"] {
         let url = Url::parse(&format!("https://{host}/test")).unwrap();
-        let result = download_text(&url, &|_| client.get(&local)).await;
+        let result = request_text(&url, &|_| client.get(&local)).await;
         assert!(matches!(result, Err(Failure::Transient(message)) if message.contains("超时")));
     }
     let app = Router::new().fallback(|| async { "{}" });
@@ -123,9 +123,10 @@ async fn request_policy_handles_streams_statuses_and_redirects() {
         probe(tmdb, "invalid").await,
         Err(Failure::Unavailable(_))
     ));
-    assert!(
-        matches!(probe("test.invalid","invalid").await,Err(Failure::Transient(message)) if message.contains("无法连接"))
-    );
+    assert!(matches!(
+        probe("test.invalid", "invalid").await,
+        Err(Failure::Unavailable(_))
+    ));
     assert!(
         matches!(probe(tmdb,"timeout").await,Err(Failure::Transient(message)) if message.contains("超时"))
     );

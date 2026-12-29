@@ -3,7 +3,6 @@ use reqwest::{Client, RequestBuilder, StatusCode, Url, header};
 use scraper::ElementRef;
 use serde_json::{Value, json};
 
-use crate::reuse;
 use crate::{
     collect::{Fields, Source},
     diagnostics,
@@ -53,49 +52,6 @@ async fn request_text(
     url: &Url,
     build: &(dyn Fn(Url) -> RequestBuilder + Sync),
 ) -> Result<String, Failure> {
-    // Compare the actual authenticated request, including search bodies. Keep
-    // private lookups and non-JSON providers outside this shared cache.
-    if matches!(
-        url.path(),
-        "/3/authentication" | "/v0/me" | "/v0/subjects/253"
-    ) || !matches!(
-        url.host_str(),
-        Some("api.bgm.tv" | "api.themoviedb.org" | "api.tvmaze.com" | "www.wikidata.org")
-    ) {
-        return download_text(url, build).await;
-    }
-    let request = build(url.clone())
-        .build()
-        .map_err(|_| Failure::format_changed())?;
-    let mut parts = vec![
-        b"manual".as_slice(),
-        request.method().as_str().as_bytes(),
-        request.url().as_str().as_bytes(),
-    ];
-    for (name, value) in request.headers() {
-        parts.extend([name.as_str().as_bytes(), value.as_bytes()]);
-    }
-    if let Some(body) = request.body() {
-        let Some(bytes) = body.as_bytes() else {
-            return download_text(url, build).await;
-        };
-        parts.push(bytes);
-    }
-    let key = reuse::digest(&parts);
-    reuse::recent(key, async {
-        match download_text(url, build).await {
-            Err(Failure::NotFound) => Ok(None),
-            other => other.map(Some),
-        }
-    })
-    .await?
-    .ok_or(Failure::NotFound)
-}
-
-async fn download_text(
-    url: &Url,
-    build: &(dyn Fn(Url) -> RequestBuilder + Sync),
-) -> Result<String, Failure> {
     let provider = match url.host_str() {
         Some("api.bgm.tv") => "Bangumi",
         Some("api.themoviedb.org") => "TMDB",
@@ -108,6 +64,9 @@ async fn download_text(
         _ => "metadata_source",
     };
     let unavailable = |error: reqwest::Error| {
+        if error.is_builder() {
+            return Failure::format_changed();
+        }
         diagnostics::warn(
             "source_request_failed",
             json!({"provider": provider, "reason": diagnostics::http_reason(&error)}),

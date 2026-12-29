@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 async fn tvmaze_work_and_episode_descriptions_are_plain_text_before_translation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let src = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -89,6 +90,7 @@ fn requires_one_distinct_identity_and_preserves_year_constraints() {
 async fn collects_only_verified_missing_fields_and_rejects_duplicate_numbers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut src = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -174,6 +176,7 @@ async fn uses_a_complete_bangumi_subject_after_an_outage_only_for_regular_episod
         kind: "tv".into(),
         key: "fixture".into(),
         batch: None,
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),

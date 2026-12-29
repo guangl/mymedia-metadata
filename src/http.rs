@@ -178,9 +178,16 @@ impl MetadataService for Service {
             .transpose()
             .map_err(|_| invalid())?;
         let (result, selected) = if request.select_match {
-            self.catalog.search_match(query, year, request.manual).await
+            self.catalog
+                .for_request()
+                .search_match(query, year, request.manual)
+                .await
         } else {
-            self.catalog.search(query).await.map(|hits| (hits, None))
+            self.catalog
+                .for_request()
+                .search(query)
+                .await
+                .map(|hits| (hits, None))
         }
         .map_err(ConnectError::failed_precondition)?;
         Reply::ok(SearchResponse {
@@ -198,6 +205,7 @@ impl MetadataService for Service {
         let q: Details = parse(json!(r.to_owned_message()))?;
         let result = self
             .catalog
+            .for_request()
             .details(q)
             .await
             .map_err(ConnectError::failed_precondition)?;

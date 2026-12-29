@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 async fn reads_public_episodes_after_a_rejected_optional_token_and_still_checks_identity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut source = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -99,6 +100,7 @@ async fn reads_public_episodes_after_a_rejected_optional_token_and_still_checks_
 async fn only_transport_failures_allow_a_same_id_detail_fallback() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut source = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -189,6 +191,7 @@ async fn only_transport_failures_allow_a_same_id_detail_fallback() {
 async fn api_envelopes_do_not_block_recovery_or_become_empty_search_results() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let source = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -228,6 +231,7 @@ async fn api_envelopes_do_not_block_recovery_or_become_empty_search_results() {
 async fn never_reuses_a_wiki_error_as_metadata_and_shares_one_overload_retry() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut source = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -325,6 +329,7 @@ async fn retries_an_outage_only_for_a_later_queue_batch_and_preserves_rate_limit
         lang: "en".into(),
         kind: "movie".into(),
         key: String::new(),
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -357,6 +362,7 @@ async fn retries_an_outage_only_for_a_later_queue_batch_and_preserves_rate_limit
 async fn shares_responses_and_cools_down_transient_failures() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut src = Source {
+        responses: Default::default(),
         executor: None,
         refresh: None,
         endpoint: Ok(None),
@@ -408,6 +414,12 @@ async fn shares_responses_and_cools_down_transient_failures() {
     let (a, b) = tokio::join!(src.shared(src.get("/")), src.shared(src.get("/")));
     assert!(Arc::ptr_eq(&a.unwrap(), &b.unwrap()));
     assert_eq!(*src.shared(src.get("/")).await.unwrap(), 1);
+    // A different request must not inherit even an identical batch's failure.
+    let separate = src.clone().with_responses(Default::default());
+    assert!(separate.shared(separate.get("/slow")).await.is_err());
+    assert_eq!(failures.load(Ordering::Relaxed), 2);
+    assert!(src.shared(src.get("/slow")).await.is_err());
+    assert_eq!(failures.load(Ordering::Relaxed), 2);
     src.batch = Some(("a".into(), Instant::now()));
     assert_eq!(*src.shared(src.get("/")).await.unwrap(), 2);
     src.lang = "ja".into();

@@ -85,6 +85,13 @@ impl Catalog {
             bangumi: Bangumi::authenticated(bangumi).unwrap_or_default(),
         }
     }
+    /// Retain the connection pool and credentials, never previous search hits.
+    pub fn for_request(&self) -> Self {
+        Self::with_credentials(self.client.clone(), |provider| {
+            self.key(provider).unwrap_or_default().to_owned()
+        })
+    }
+
     pub fn document(&self, q: &document::Document) -> Option<reqwest::RequestBuilder> {
         let key = self.key(q.provider)?;
         let base = self.provider_base(q.provider);

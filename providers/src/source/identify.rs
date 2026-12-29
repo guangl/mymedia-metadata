@@ -99,6 +99,7 @@ impl Source {
             String::new(),
         );
         wiki.batch = self.batch.clone();
+        wiki.responses = self.responses.clone();
         wiki.executor = self.executor.clone();
         wiki.refresh = self.refresh;
         Ok(

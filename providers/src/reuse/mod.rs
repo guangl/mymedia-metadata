@@ -23,7 +23,12 @@ struct Entry {
 
 // Bound both retained response bytes and the number of concurrent fills.
 // Waiting on the same key never holds a database connection.
-static BUCKETS: [Mutex<VecDeque<Entry>>; 128] = [const { Mutex::const_new(VecDeque::new()) }; 128];
+pub struct Recent([Mutex<VecDeque<Entry>>; 128]);
+impl Default for Recent {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| Mutex::default()))
+    }
+}
 
 // HTTP success alone does not mean a provider returned usable data. Recognize
 // error envelopes before caching them, including a previously persisted result.
@@ -40,21 +45,23 @@ pub fn api_error(value: &Value) -> bool {
             .is_some_and(|s| (400..600).contains(&s))
 }
 
-pub async fn recent<E>(
-    key: blake3::Hash,
-    fetch: impl Future<Output = Result<Option<String>, E>>,
-) -> Result<Option<String>, E> {
-    let mut bucket = BUCKETS[key.as_bytes()[0] as usize % BUCKETS.len()]
-        .lock()
-        .await;
-    if let Some(cached) = lookup(&mut bucket, key) {
-        return Ok(cached);
+impl Recent {
+    pub async fn recent<E>(
+        &self,
+        key: blake3::Hash,
+        fetch: impl Future<Output = Result<Option<String>, E>>,
+    ) -> Result<Option<String>, E> {
+        let mut bucket = self.0[key.as_bytes()[0] as usize % self.0.len()]
+            .lock()
+            .await;
+        if let Some(cached) = lookup(&mut bucket, key) {
+            return Ok(cached);
+        }
+        let text = fetch.await?;
+        store(&mut bucket, key, &text);
+        Ok(text)
     }
-    let text = fetch.await?;
-    store(&mut bucket, key, &text);
-    Ok(text)
 }
-
 fn lookup(bucket: &mut VecDeque<Entry>, key: blake3::Hash) -> Option<Option<String>> {
     bucket.retain(|entry| {
         entry.saved.elapsed() < Duration::from_secs(if entry.text.is_some() { 180 } else { 60 })

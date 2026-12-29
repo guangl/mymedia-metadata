@@ -14,7 +14,7 @@
 [版本记录](CHANGELOG.md) · [使用帮助](SUPPORT.md) · [参与贡献](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [第三方声明](THIRD_PARTY.md)
 
 > [!IMPORTANT]
-> 同一实例的调用者共用来源凭据、缓存与并发额度。不同信任范围请使用不同实例，只向可信客户端开放业务接口。
+> 同一实例的调用者共用来源凭据与并发额度。不同信任范围请使用不同实例，只向可信客户端开放业务接口。
 
 [刷新流程](providers/src/refresh/workflow.rs)统一决定来源顺序、跨源补全、字段锁、翻译与刷新周期。[目录识别](providers/src/folder)和[分集核对](providers/src/refresh/chapters.rs)使用调用方提供的数据。数据库和 Valkey 均由调用方管理。
 
@@ -43,7 +43,7 @@ python3 tests/portable.py
 | 片库语言策略、人物照片与封面保存、公开海报下载 | 片屿 |
 | 路径、订阅候选缓存、字段锁、任务和重试、调用翻译服务、写库、导出 | 片屿 |
 
-服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。查询库在内存中合并并发请求。片屿主服务负责数据库查询、缓存复用与保存，查询库和 AI 补全均不持有数据库读写接口。订阅服务可通过环境变量接入。
+服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。独立服务仅在单次请求内合并重复查询。片屿主服务负责数据库查询、缓存复用与保存，查询库和 AI 补全均不持有数据库读写接口。主服务通过环境变量为订阅配置元数据来源。
 
 ## 在本机运行
 
@@ -74,11 +74,11 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
 
 ## 接入订阅服务
 
-在订阅进程中设置 `MYMEDIA_METADATA_URL` 和 `MYMEDIA_METADATA_TOKEN`。进程直接运行时可用 `http://127.0.0.1:8789`，同一容器网络内可用 `http://metadata:8789`。只填服务根地址。令牌与元数据服务一致，和片屿调用订阅服务的 `TOKEN` 分开。
+在主服务中设置 `MYMEDIA_METADATA_URL` 和 `MYMEDIA_METADATA_TOKEN`。进程直接运行时可用 `http://127.0.0.1:8789`，同一容器网络内可用 `http://metadata:8789`。只填服务根地址。令牌须与元数据服务一致。
 
-电影默认查 Wikidata，电视剧默认查 TVmaze。要优先使用 TMDB，在元数据服务配置 `MYMEDIA_TMDB_API_KEY`，在订阅服务设置 `MYMEDIA_METADATA_TMDB=1`，即可移除订阅侧的 `TMDB_API_KEY`。为兼容现有配置，保留旧密钥也会选用 TMDB，密钥不会发送给元数据服务。已订阅的人物和作品仍按原来源编号查询。
+电影默认查 Wikidata，电视剧默认查 TVmaze。要优先使用 TMDB，在元数据服务配置 `MYMEDIA_TMDB_API_KEY`，在主服务设置 `MYMEDIA_METADATA_TMDB=1`，即可移除主服务旧配置中的 `TMDB_API_KEY`。为兼容现有配置，保留旧密钥也会选用 TMDB，密钥不会发送给元数据服务。已订阅的人物和作品仍按原来源编号查询。
 
-电影和电视剧检索共用 `Search`，返回原名、编号、年份和海报。公开人物、作品关系、季集、中文别名核对、Bangumi 检索与周历走 `Subscription`。订阅规则、分季判断、私有来源、资源检索与交付留在订阅进程。配置了服务地址而请求失败时，不会绕过服务直连该公开来源。清空地址并重启可恢复独立直连模式。
+电影和电视剧检索共用 `Search`，返回原名、编号、年份和海报。公开人物、作品关系、季集、中文别名核对、Bangumi 检索与周历走 `Subscription`。订阅规则、分季判断、私有来源、资源检索与交付留在主服务。配置了服务地址而请求失败时，不会绕过服务直连该公开来源。清空地址并重启可恢复独立直连模式。
 
 ## ConnectRPC 接口
 
@@ -88,7 +88,7 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
 | --- | --- |
 | `Artwork` | 传公开图片的 HTTPS 地址 `address`。封面使用 `cover: true`，其他导出图片省略该字段。服务检查来源、每次跳转和图片格式，返回最多 12 MiB 的 `image` 字节。私密来源的图片保留在本机获取。 |
 | `Lookup` | 传 `provider`、`id`、`language` 和 `movie`。剧集可同时给出数字 `season`、`episode`，另可指定 `group` 和 `batch`。需要补全时，改传 `evidenceJson`、`missing` 和 `language`。解析响应中的 `fieldsJson` 获取结果。 |
-| `Resolve` | 传 `provider`、`kind`（movie、tv、person 或 character）、`language`、`batch` 和 `actionJson`。后者是[业务操作](providers/src/source/remote.rs)序列化后的 JSON 字符串。跨来源消歧时，改传 `candidatesJson`、`kind`（movie 或 tv）和隔离缓存的 `cacheScope`。响应中的 `resultJson` 包含此次操作的结果。 |
+| `Resolve` | 传 `provider`、`kind`（movie、tv、person 或 character）、`language`、`batch` 和 `actionJson`。后者是[业务操作](providers/src/source/remote.rs)序列化后的 JSON 字符串。跨来源消歧时，改传 `candidatesJson`、`kind`（movie 或 tv）。原有 `cacheScope` 字段仍可传入，服务不会跨请求保留候选或决策。响应中的 `resultJson` 包含此次操作的结果。 |
 | `Search` | 按 `kind`（movie 或 series）、`query` 和 `language` 检索，可选 `provider`。解析 `resultJson` 获取 `candidates` 和 `notes`。设置 `selectMatch` 可同时匹配，可选 `year`。`selected` 从 0 开始，缺省时留待复核。手动模型推荐使用 `manual`，无需事先调用 `Validate`。 |
 | `Details` | 按 `kind`、`provider`、`id` 和 `language` 获取带字段出处和来源状态的记录，见 `resultJson`。 |
 | `Segments` | 提供公开剧集编号（`imdb`、`tmdb`、`tvdb` 至少一项）、`season`、`episode` 和秒数 `duration`，获得合并后的片头片尾区间及来源数。 |
