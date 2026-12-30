@@ -8,6 +8,16 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::timeout;
 
+impl Job {
+    pub fn related_scope(&self, provider: &str) -> (bool, &str) {
+        if provider == "bangumi" {
+            (true, &self.season)
+        } else {
+            (false, self.fields["groupId"].as_str().unwrap_or_default())
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Related {
     pub siblings: Vec<Value>,
@@ -415,9 +425,7 @@ pub(super) async fn fill(
         }
         if series
             && valid_id("tvdb", &tvdb)
-            && host
-                .source("tvmaze", &job.language, "tv".into())
-                .is_ok_and(|src| src.direct_public())
+            && let Ok(mut src) = host.source("tvmaze", &job.language, "tv".into())
             && (needs_episode(&gaps)
                 || gaps.any(&[
                     "title",
@@ -433,10 +441,13 @@ pub(super) async fn fill(
                     "date",
                     "status",
                 ]))
-            && let Some(other) = supplement::tvdb(
+            && let Some(other) = {
+                set_batch(&mut src, job);
+                src
+            }
+            .tvdb(
                 &tvdb,
                 &imdb,
-                &job.language,
                 needs_episode(&gaps).then_some((&job.season, &job.episode)),
             )
             .await
@@ -450,7 +461,17 @@ pub(super) async fn fill(
         if valid_id("douban", &douban)
             && supplement::imdb_id(&imdb)
             && gaps.any(&["title", "summary", "directors", "actors", "genres", "date"])
-            && let Some(other) = supplement::douban(&douban, &imdb, movie).await
+            && let Ok(mut src) = host.source(
+                "wikidata",
+                &job.language,
+                if movie { "movie" } else { "tv" }.into(),
+            )
+            && let Some(other) = {
+                set_batch(&mut src, job);
+                src
+            }
+            .douban(&douban, &imdb, movie)
+            .await
             && gaps.consistent(&other)
         {
             gaps.copy(&other, WORK);

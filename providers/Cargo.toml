@@ -33,6 +33,7 @@ tokio = { workspace = true, features = ["macros", "sync", "time", "fs", "io-util
 tracing.workspace = true
 
 [features]
+peer-only = []
 models = []
 service-tests = ["models"]
 

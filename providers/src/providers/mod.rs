@@ -87,6 +87,9 @@ async fn request_text(
         )
     };
 
+    if crate::peer_only() {
+        return Err(Failure::Transient("请通过元数据服务访问来源".into()));
+    }
     let mut current = url.clone();
     for _ in 0..4 {
         #[cfg(debug_assertions)]

@@ -11,14 +11,16 @@ use metadata_providers::mymedia::metadata::v1::{
     ArtworkRequest, ArtworkResponse, DetailsRequest, DetailsResponse, DocumentRequest,
     DocumentResponse, LookupRequest, LookupResponse, MetadataService, ResolveRequest,
     ResolveResponse, SearchRequest, SearchResponse, SegmentsRequest, SegmentsResponse,
-    SubscriptionRequest, SubscriptionResponse, ValidateRequest, ValidateResponse,
+    SubscriptionRequest, SubscriptionResponse, TransferRequest, TransferResponse, ValidateRequest,
+    ValidateResponse,
 };
 use metadata_providers::{
-    Catalog,
+    Catalog, CatalogFactory,
     api::{Details, Search, Validate},
     artwork,
     document::Document,
     subscriptions::Query as Subscription,
+    transfer::Query as Transfer,
 };
 use reqwest::RequestBuilder;
 use serde_json::{Value, json};
@@ -26,7 +28,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time::timeout};
 
 struct Service {
-    catalog: Catalog,
+    catalog: CatalogFactory,
     authorization: String,
     permits: Semaphore,
 }
@@ -45,11 +47,19 @@ async fn guard(State(state): State<Shared>, request: Request, next: Next) -> Res
     let Ok(_permit) = state.permits.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    with_deadline(next.run(request)).await
+    let seconds = if request.uri().path().ends_with("/Transfer") {
+        1200
+    } else {
+        60
+    };
+    with_deadline(next.run(request), seconds).await
 }
 
-pub(super) async fn with_deadline(future: impl Future<Output = Response>) -> Response {
-    let mut response = timeout(Duration::from_secs(60), future)
+pub(super) async fn with_deadline(
+    future: impl Future<Output = Response>,
+    seconds: u64,
+) -> Response {
+    let mut response = timeout(Duration::from_secs(seconds), future)
         .await
         .unwrap_or_else(deadline_exceeded);
     response.headers_mut().insert(
@@ -121,6 +131,25 @@ fn parse<T: serde::de::DeserializeOwned>(data: Value) -> Result<T, ConnectError>
 
 #[allow(refining_impl_trait)]
 impl MetadataService for Service {
+    async fn transfer(
+        &self,
+        _: RequestContext,
+        r: ServiceRequest<'_, TransferRequest>,
+    ) -> ServiceResult<TransferResponse> {
+        let query: Transfer =
+            serde_json::from_str(&r.to_owned_message().query_json).map_err(|_| invalid())?;
+        let data = self
+            .catalog
+            .for_request()
+            .transfer(query)
+            .await
+            .map_err(ConnectError::unavailable)?;
+        Reply::ok(TransferResponse {
+            data,
+            ..Default::default()
+        })
+    }
+
     async fn artwork(
         &self,
         _: RequestContext,
@@ -129,6 +158,7 @@ impl MetadataService for Service {
         let request = r.to_owned_message();
         let image = artwork::retrieve(&request.address, request.cover)
             .await
+            .map_err(ConnectError::unavailable)?
             .ok_or_else(|| ConnectError::not_found("无法获取来源图片"))?;
         Reply::ok(ArtworkResponse {
             image,
@@ -141,7 +171,11 @@ impl MetadataService for Service {
         _: RequestContext,
         r: ServiceRequest<'_, ResolveRequest>,
     ) -> ServiceResult<ResolveResponse> {
-        let data = self.catalog.resolve(r.to_owned_message()).await?;
+        let data = self
+            .catalog
+            .for_request()
+            .resolve(r.to_owned_message())
+            .await?;
         Reply::ok(ResolveResponse {
             result_json: data.to_string(),
             ..Default::default()
@@ -153,7 +187,11 @@ impl MetadataService for Service {
         _: RequestContext,
         r: ServiceRequest<'_, LookupRequest>,
     ) -> ServiceResult<LookupResponse> {
-        let data = self.catalog.lookup(r.to_owned_message()).await?;
+        let data = self
+            .catalog
+            .for_request()
+            .lookup(r.to_owned_message())
+            .await?;
         Reply::ok(LookupResponse {
             fields_json: data.to_string(),
             ..Default::default()
@@ -223,12 +261,13 @@ impl MetadataService for Service {
         let request = r.to_owned_message();
         if request.check_matching {
             return Reply::ok(ValidateResponse {
-                matching_configured: self.catalog.matching_configured(),
+                matching_configured: self.catalog.for_request().matching_configured(),
                 ..Default::default()
             });
         }
         let q: Validate = parse(json!({"provider":request.provider}))?;
         self.catalog
+            .for_request()
             .validate(q.provider)
             .await
             .map_err(ConnectError::failed_precondition)?;
@@ -247,7 +286,14 @@ impl MetadataService for Service {
             language: v.language,
             operation: serde_json::from_str(&v.operation_json).map_err(|_| invalid())?,
         };
-        let result = upstream(self.catalog.document(&q).ok_or_else(invalid)?, None).await?;
+        let result = upstream(
+            self.catalog
+                .for_request()
+                .document(&q)
+                .ok_or_else(invalid)?,
+            None,
+        )
+        .await?;
         Reply::ok(DocumentResponse {
             result_json: result.to_string(),
             ..Default::default()
@@ -274,7 +320,14 @@ impl MetadataService for Service {
     ) -> ServiceResult<SubscriptionResponse> {
         let q: Subscription =
             serde_json::from_str(&r.to_owned_message().query_json).map_err(|_| invalid())?;
-        let result = upstream(self.catalog.subscription(&q).ok_or_else(invalid)?, Some(&q)).await?;
+        let result = upstream(
+            self.catalog
+                .for_request()
+                .subscription(&q)
+                .ok_or_else(invalid)?,
+            Some(&q),
+        )
+        .await?;
         Reply::ok(SubscriptionResponse {
             result_json: result.to_string(),
             ..Default::default()
@@ -287,7 +340,7 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
         return Err("请设置 MYMEDIA_METADATA_TOKEN");
     }
     let state = Arc::new(Service {
-        catalog,
+        catalog: catalog.into_factory(),
         authorization: format!("Bearer {token}"),
         permits: Semaphore::new(8),
     });
@@ -309,6 +362,12 @@ pub(super) fn router(catalog: Catalog, token: String) -> Result<Router, &'static
         );
     }
     let rpc = routes
+        .with_route_limits(
+            "/mymedia.metadata.v1.MetadataService/Transfer",
+            connectrpc::Limits::default()
+                .with_max_request_body_size(16 << 20)
+                .with_max_message_size(257 << 20),
+        )
         .with_route_limits(
             "/mymedia.metadata.v1.MetadataService/Resolve",
             connectrpc::Limits::default().with_max_request_body_size(64 * 1024),

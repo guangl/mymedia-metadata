@@ -38,6 +38,20 @@ use tokio::{
     net::TcpListener,
 };
 
+tokio::task_local! {
+    pub(crate) static PEER_ONLY: ();
+}
+
+#[tokio::test]
+async fn peer_only_denies_direct_provider_requests() {
+    let url = Url::parse("http://127.0.0.1:1").unwrap();
+    let client = Client::new();
+    assert!(matches!(
+        PEER_ONLY.scope((), crate::providers::request(&client,&url,"application/json")).await,
+        Err(crate::providers::Failure::Transient(message)) if message.contains("元数据服务")
+    ));
+}
+
 #[test]
 fn preserves_first_provider_for_each_field_and_retains_all_sources() {
     let source = |provider, fields| Source {
@@ -407,7 +421,11 @@ fn rejects_invalid_json_object_keys() {
 /// separate process so no worker changes the environment of a running test.
 #[tokio::test]
 async fn catalogue_routes_keep_credentials_local() {
-    let catalog = Catalog::new("sample-key", "sample-token").unwrap();
+    let catalog = Catalog::new("sample-key", "sample-token")
+        .unwrap()
+        .for_request();
+    assert_eq!(catalog.key(MediaProvider::Tmdb), Some("sample-key"));
+    assert_eq!(catalog.key(MediaProvider::Bangumi), Some("sample-token"));
     let fixture = cfg!(debug_assertions) && env::var("MYMEDIA_FIXTURE_PORT").is_ok();
     for provider in [
         MediaProvider::Bangumi,

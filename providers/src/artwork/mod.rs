@@ -127,13 +127,21 @@ pub(crate) async fn fetch_image(
     cover: bool,
 ) -> Option<Image> {
     let Some(endpoint) = endpoint else {
-        return retrieve_image(address, cover).await;
+        return retrieve_image(address, cover).await.ok().flatten();
     };
-    if address.len() > 3072 || !policy(cover)(&Url::parse(address).ok()?) {
-        return None;
+    peer_image(endpoint, address, cover).await.ok().flatten()
+}
+
+pub(crate) async fn peer_image(
+    endpoint: &Endpoint,
+    address: &str,
+    cover: bool,
+) -> Result<Option<Image>, String> {
+    if address.len() > 3072 || !Url::parse(address).is_ok_and(|url| policy(cover)(&url)) {
+        return Ok(None);
     }
-    let reply: ArtworkResponse = endpoint
-        .post(
+    let reply: Option<ArtworkResponse> = endpoint
+        .post_optional(
             "Artwork",
             &ArtworkRequest {
                 address: address.into(),
@@ -141,12 +149,16 @@ pub(crate) async fn fetch_image(
                 ..Default::default()
             },
         )
-        .await
-        .ok()?;
-    checked(reply.image)
+        .await?;
+    checked_reply(reply.map(|r| r.image))
 }
 
-fn checked(data: Vec<u8>) -> Option<Image> {
+pub(crate) fn checked_reply(data: Option<Vec<u8>>) -> Result<Option<Image>, String> {
+    data.map(|bytes| checked(bytes).ok_or_else(|| "元数据服务返回了无效图片".to_owned()))
+        .transpose()
+}
+
+pub(crate) fn checked(data: Vec<u8>) -> Option<Image> {
     if data.len() > MAX_BYTES {
         return None;
     }
@@ -157,23 +169,28 @@ fn policy(cover: bool) -> fn(&Url) -> bool {
     if cover { cover_url } else { allowed }
 }
 
-pub async fn retrieve(address: &str, cover: bool) -> Option<Vec<u8>> {
-    retrieve_image(address, cover).await.map(|image| image.0)
+pub async fn retrieve(address: &str, cover: bool) -> Result<Option<Vec<u8>>, &'static str> {
+    Ok(retrieve_image(address, cover).await?.map(|image| image.0))
 }
 
-async fn retrieve_image(address: &str, cover: bool) -> Option<Image> {
+type ImageResult = Result<Option<Image>, &'static str>;
+const UNAVAILABLE: &str = "图片来源暂不可用";
+
+async fn retrieve_image(address: &str, cover: bool) -> ImageResult {
     if address.len() > 3072 {
-        return None;
+        return Ok(None);
     }
     download_image(address, policy(cover), cover).await
 }
 
-pub(crate) async fn download(address: &str, validate: fn(&Url) -> bool) -> Option<Image> {
+pub(crate) async fn download(address: &str, validate: fn(&Url) -> bool) -> ImageResult {
     download_image(address, validate, false).await
 }
 
-async fn download_image(address: &str, validate: fn(&Url) -> bool, cover: bool) -> Option<Image> {
-    let url = Url::parse(address).ok()?;
+async fn download_image(address: &str, validate: fn(&Url) -> bool, cover: bool) -> ImageResult {
+    let Ok(url) = Url::parse(address) else {
+        return Ok(None);
+    };
     transfer(
         url,
         validate,
@@ -190,12 +207,16 @@ async fn transfer(
     cover: bool,
     client: Option<&Client>,
     network: &Semaphore,
-) -> Option<Image> {
-    let client = client?;
-    let _permit = network.acquire().await.ok()?;
+) -> ImageResult {
+    if crate::peer_only() {
+        return Ok(None);
+    }
+
+    let client = client.ok_or(UNAVAILABLE)?;
+    let _permit = network.acquire().await.map_err(|_| UNAVAILABLE)?;
     for _ in 0..4 {
         if !validate(&url) {
-            return None;
+            return Ok(None);
         }
         let target = target(&url, cover);
         let mut response = client
@@ -203,26 +224,35 @@ async fn transfer(
             .header(header::ACCEPT, "image/*")
             .send()
             .await
-            .ok()?;
+            .map_err(|_| UNAVAILABLE)?;
         if response.status().is_redirection() {
-            url = url
-                .join(response.headers().get(header::LOCATION)?.to_str().ok()?)
-                .ok()?;
+            let Some(next) = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+            else {
+                return Ok(None);
+            };
+            url = next;
             continue;
         }
+        if response.status().is_server_error() || matches!(response.status().as_u16(), 408 | 429) {
+            return Err(UNAVAILABLE);
+        }
         if !response.status().is_success() {
-            return None;
+            return Ok(None);
         }
         let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
             if data.len() + chunk.len() > MAX_BYTES {
-                return None;
+                return Ok(None);
             }
             data.extend_from_slice(&chunk);
         }
-        return checked(data);
+        return Ok(checked(data));
     }
-    None
+    Ok(None)
 }
 
 fn target(url: &Url, _cover: bool) -> Url {

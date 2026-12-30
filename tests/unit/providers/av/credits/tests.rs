@@ -1,8 +1,15 @@
 use super::{CreditNames, Evidence, actress_sources, directory::roster};
+use crate::{Catalog, transfer::Query};
 use crate::{av::tests::fixture, providers::Failure};
 use crate::{localization::Texts, refresh::translation::translation_inputs};
 use reqwest::Client;
 use serde_json::json;
+
+#[test]
+fn malformed_identity_pairs_are_rejected() {
+    assert!(serde_json::from_value::<CreditNames>(json!({"aliases":[42]})).is_err());
+    assert!(serde_json::from_value::<Evidence>(json!({"entries":[false]})).is_err());
+}
 
 fn names() -> CreditNames {
     CreditNames::parse(
@@ -216,6 +223,15 @@ async fn public_directory_requires_shared_profiles_and_complete_pagination() {
     let public = fixture(pages(), CreditNames::directory(&client))
         .await
         .unwrap();
+    let catalog = Catalog::new("", "").unwrap();
+    assert!(
+        fixture(pages(), catalog.transfer(Query::Directory))
+            .await
+            .unwrap()
+            .starts_with(&[31, 139])
+    );
+    let public: CreditNames =
+        serde_json::from_value(serde_json::to_value(public).unwrap()).unwrap();
     let names = CreditNames::default().with_directory(&public);
     assert_eq!(
         names.actresses(&json!({"actresses":"林はる"}), &json!({}))[0].display,
@@ -234,7 +250,14 @@ async fn public_directory_requires_shared_profiles_and_complete_pagination() {
     for _ in 0..2 {
         replies.push(("formatversion=2", Ok(page.to_string())));
     }
+    assert!(
+        fixture(replies.clone(), catalog.transfer(Query::Evidence))
+            .await
+            .unwrap()
+            .starts_with(&[31, 139])
+    );
     let (found, ok) = fixture(replies, Evidence::discover(&client)).await;
+    let found: Evidence = serde_json::from_value(serde_json::to_value(found).unwrap()).unwrap();
     assert!(ok);
     let report = found.review(
         "",
@@ -393,6 +416,12 @@ fn validates_partial_credit_lists_roles_and_replacements() {
 async fn invalid_rosters_and_pagination_stop_without_claiming_completion() {
     let client = Client::new();
     let missing = || vec![("lang=zh-TW", Err(Failure::NotFound))];
+    let catalog = Catalog::new("", "").unwrap();
+    assert!(
+        fixture(missing(), catalog.transfer(Query::Directory))
+            .await
+            .is_err()
+    );
     assert!(
         fixture(missing(), CreditNames::directory(&client))
             .await

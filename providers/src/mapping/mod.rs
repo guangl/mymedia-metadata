@@ -1,4 +1,4 @@
-//! Bulk provider imports remain local so multi-gigabyte archives never cross the RPC boundary.
+//! Parse and verify provider archives on the service before transferring selected data.
 pub use archive::{Archive, archive};
 pub use ratings::ratings;
 use reqwest::Client;
@@ -21,6 +21,10 @@ fn fixture() -> Option<u16> {
 }
 
 async fn download(client: &Client, url: String, max: usize) -> Result<Vec<u8>> {
+    if crate::peer_only() {
+        return Err("请通过元数据服务访问来源");
+    }
+
     let mut response = client
         .get(url)
         .send()

@@ -112,7 +112,7 @@ async fn authenticates_before_parsing_and_rejects_private_queries() {
 async fn deadline_is_bounded_and_default_bind_is_local() {
     assert_eq!(bind_address(None).unwrap().to_string(), "127.0.0.1:8789");
     assert!(bind_address(Some("bad".into())).is_err());
-    let timeout = with_deadline(std::future::pending()).await;
+    let timeout = with_deadline(std::future::pending(), 60).await;
     assert_eq!(timeout.status(), 504);
     assert_eq!(timeout.headers()["cache-control"], "no-store");
 }

@@ -1,5 +1,6 @@
 //! Local-only adapter. Paths, previous fields and storage handles never enter RPC.
 use super::{Identifier, collect, credits::actress_sources, filename::private_code, poster};
+use crate::{api::Endpoint, transfer::Query};
 use crate::{
     collect::make_lookup,
     fields::{chinese_text, string},
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
 pub trait Library: Sync {
+    fn peer(&self) -> Option<&Endpoint>;
     fn patch(&self, record: &Value) -> Value;
     fn cover_info(&self, url: &str) -> impl Future<Output = (usize, usize, bool)> + Send;
     fn import_cover(&self, bytes: Vec<u8>) -> impl Future<Output = Option<String>> + Send;
@@ -110,7 +112,7 @@ pub async fn private_movie(
 
 // The provider request only needs the number. Keep the original path and
 // library state out of the source aggregation step.
-async fn lookup_number(client: &Client, number: &str) -> Result<Value, &'static str> {
+pub(crate) async fn lookup_number(client: &Client, number: &str) -> Result<Value, &'static str> {
     let code = Identifier::parse(number).map_err(|_| "番号格式无效")?;
     let sources = collect(client, &code).await;
     make_lookup(MediaKind::Av, &code.formatted, None, sources)
@@ -125,7 +127,10 @@ async fn movie_by_number(
     old: &Value,
     language: &str,
 ) -> Result<Option<(String, String, Value)>, &'static str> {
-    let record = lookup_number(client, &number).await?;
+    let record = match library.peer() {
+        Some(peer) => peer.transfer(Query::Private(number.clone())).await?,
+        None => lookup_number(client, &number).await?,
+    };
     let mut data = library.patch(&record);
     enrich(&record, &mut data, language, old);
     let fields = &record["fields"];

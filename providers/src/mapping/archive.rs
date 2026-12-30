@@ -4,7 +4,7 @@ use crate::fields::string;
 use chrono::NaiveDate;
 use regex::Regex;
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,23 +18,24 @@ use std::{
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use zip::ZipArchive;
 
+#[derive(Serialize, Deserialize)]
 pub struct Archive {
     pub revision: String,
     pub shows: Vec<Show>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Show {
     subject: u32,
     title: String,
     original: String,
-    platform: &'static str,
+    platform: String,
     premiere: Option<String>,
     expected: Option<u32>,
     episodes: Vec<Episode>,
     sequels: BTreeSet<u32>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Episode {
     id: u32,
     number: u32,
@@ -125,7 +126,7 @@ fn subject(r: Value, shows: &mut BTreeMap<u32, Show>) {
                 title
             },
             original,
-            platform,
+            platform: platform.into(),
             premiere: date(&r["date"]),
             expected,
             episodes: Vec::new(),
@@ -269,6 +270,10 @@ pub(super) fn sources(fixture: Option<u16>) -> [String; 2] {
 }
 
 async fn manifest(client: &Client, fixture: Option<u16>) -> Result<Value> {
+    if crate::peer_only() {
+        return Err("请通过元数据服务访问来源");
+    }
+
     for source in sources(fixture) {
         if let Ok(response) = client
             .get(source)
@@ -315,6 +320,10 @@ async fn download(
     size: u64,
     digest: &str,
 ) -> Result<File> {
+    if crate::peer_only() {
+        return Err("请通过元数据服务访问来源");
+    }
+
     let mut res = client
         .get(url)
         .send()
@@ -354,3 +363,7 @@ pub(super) async fn store(
     }
     file.flush().await.map_err(|_| "flush")
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/providers/mapping/archive/tests.rs"]
+mod tests;

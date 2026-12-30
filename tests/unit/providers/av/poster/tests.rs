@@ -70,6 +70,14 @@ async fn considers_only_safe_bounded_images_and_never_downgrades_stored_art() {
         assert!(port.parse::<u16>().is_ok());
         let client = Client::builder().no_proxy().build().unwrap();
         let url = |name: &str| format!("https://pics.dmm.co.jp/{name}");
+        let catalog = crate::Catalog::new("", "").unwrap();
+        assert!(
+            catalog
+                .transfer(crate::transfer::Query::Jacket(url("large")))
+                .await
+                .unwrap()
+                .starts_with(&[31, 139])
+        );
         assert!(
             private_poster(&client, "https://not-approved.invalid/x")
                 .await
@@ -79,6 +87,7 @@ async fn considers_only_safe_bounded_images_and_never_downgrades_stored_art() {
             assert!(private_poster(&client, &url(id)).await.is_none());
         }
         let mut shelf = Shelf {
+            peer: None,
             current: (120, 220, false),
             patch: json!({}),
             fail: false,
@@ -204,4 +213,20 @@ async fn unreachable_poster_origin_without_a_fixture_returns_no_image() {
             .is_none()
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn peer_only_denies_direct_access() {
+    crate::tests::PEER_ONLY
+        .scope((), async {
+            assert!(
+                super::download(
+                    &reqwest::Client::new(),
+                    reqwest::Url::parse("http://127.0.0.1:1").unwrap()
+                )
+                .await
+                .is_none()
+            );
+        })
+        .await;
 }

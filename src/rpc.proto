@@ -2,6 +2,7 @@ syntax = "proto3";
 package mymedia.metadata.v1;
 
 service MetadataService {
+  rpc Transfer(TransferRequest) returns (TransferResponse);
   rpc Artwork(ArtworkRequest) returns (ArtworkResponse);
   rpc Resolve(ResolveRequest) returns (ResolveResponse);
   rpc Lookup(LookupRequest) returns (LookupResponse);
@@ -84,3 +85,6 @@ message SegmentsResponse {
   repeated Segment segments = 1;
   uint32 sources = 2;
 }
+
+message TransferRequest { string query_json = 1; }
+message TransferResponse { bytes data = 1; }

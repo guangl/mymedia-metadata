@@ -2,13 +2,21 @@
 //! to display or replace a name, never to establish someone's identity.
 use super::{CREDITS, CreditNames, directory::simplify, key, original, valid};
 use crate::{fields::chinese_text, providers::japanese};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Identity = (bool, String);
 
-#[derive(Default)]
+impl Serialize for Evidence {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        super::pairs::serialize("entries", &self.entries, s)
+    }
+}
+
+#[derive(Default, Deserialize)]
 pub struct Evidence {
+    #[serde(deserialize_with = "super::pairs::deserialize")]
     // None means two different public profiles claim the same spelling.
     entries: BTreeMap<Identity, Option<(String, String)>>,
 }

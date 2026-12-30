@@ -8,7 +8,9 @@ use crate::collect::Source;
 use crate::providers::request;
 use crate::providers::text;
 pub use identifier::Identifier;
+pub(crate) use movie::lookup_number as private_record;
 pub use movie::{Library, private_movie, private_summary};
+pub(crate) use poster::private_poster;
 pub use publishers as s1;
 pub use r18::actress_portrait;
 #[cfg(test)]

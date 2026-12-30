@@ -87,8 +87,8 @@ docker run --rm -d --name mymedia-metadata --cap-drop ALL \
   <div><dt><code>Subscription</code></dt><dd>按<a href="https://github.com/guangl/mymedia-metadata/blob/main/providers/src/subscriptions.rs">查询类型</a>提供 queryJson，读取人物、季集和番剧周历。</dd></div>
   <div><dt><code>Document</code></dt><dd>按<a href="https://github.com/guangl/mymedia-metadata/blob/main/providers/src/document.rs">结构化请求</a>提供 operationJson，读取来源证据。</dd></div>
   </dl>
-  <p>私密媒体由片屿进程内的查询库识别番号、合并字段和比较封面。文件名与路径不发往独立服务。</p>
-  <p>在订阅端启用 <code>MYMEDIA_METADATA_TMDB=1</code> 可优先使用已配置的 TMDB。独立服务请求失败时，订阅端不会绕过它直连该来源。</p>
+  <p>片屿在本地识别番号，通过 <code>Transfer</code> 向元数据服务查询私密媒体资料和图片。无需发送本地文件名或路径。公开图片使用 <code>Artwork</code>。</p>
+  <p>在订阅查询服务设置 <code>TMDB_API_KEY</code> 即可使用 TMDB。主服务通过内部接口获取来源名称，查询失败时不会直连该来源。</p>
 </section>
 <section id="errors">
   <h2>常见问题</h2>

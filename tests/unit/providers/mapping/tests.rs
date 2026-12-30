@@ -2,6 +2,7 @@ use super::{
     archive, ratings,
     snapshot::{self, records, revision, verify},
 };
+use crate::{Catalog, transfer::Query};
 use axum::{Router, routing::get};
 use flate2::{Compression, write::GzEncoder};
 use reqwest::{Client, Proxy};
@@ -401,6 +402,20 @@ async fn public_imports_use_configured_fixture_and_skip_current_revisions() {
     let name = "dump-2026-04-01.zip";
     if env::var_os(CHILD).is_some() {
         assert!(super::fixture().is_some());
+        let catalog = Catalog::new("", "").unwrap();
+        for query in [
+            Query::Ratings(["tt1".into()].into_iter().collect()),
+            Query::Archive(name.into()),
+            Query::Snapshot(revision.clone()),
+        ] {
+            assert!(
+                catalog
+                    .transfer(query)
+                    .await
+                    .unwrap()
+                    .starts_with(&[31, 139])
+            );
+        }
         let ratings = super::ratings(["tt1".into()].into_iter().collect())
             .await
             .unwrap();
@@ -803,4 +818,18 @@ async fn validates_the_episode_file_checksum_even_when_subjects_are_valid() {
         Some("snapshot checksum mismatch")
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn peer_only_denies_direct_access() {
+    crate::tests::PEER_ONLY
+        .scope((), async {
+            assert_eq!(
+                super::download(&reqwest::Client::new(), String::new(), 10)
+                    .await
+                    .unwrap_err(),
+                "请通过元数据服务访问来源"
+            );
+        })
+        .await;
 }

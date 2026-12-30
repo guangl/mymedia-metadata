@@ -89,6 +89,13 @@ async fn distinguishes_a_truncated_response_body_from_a_failed_connection() {
     });
     let client = client();
     let call = || model.complete(&client, "prompt", json!({}), 256, Duration::from_secs(3));
+    assert!(
+        crate::tests::PEER_ONLY
+            .scope((), call())
+            .await
+            .unwrap_err()
+            .contains("元数据服务")
+    );
     assert_eq!(call().await.unwrap_err(), "无法读取 AI 响应");
     serve.await.unwrap();
     assert!(call().await.unwrap_err().contains("无法连接"));

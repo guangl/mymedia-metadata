@@ -2,7 +2,7 @@
 use super::{asset_url, selected_assets};
 use crate::{
     api::Endpoint,
-    mymedia::metadata::v1::{ArtworkRequest, ArtworkResponse},
+    mymedia::metadata::v1::{ArtworkRequest, ArtworkResponse, TransferRequest, TransferResponse},
 };
 use axum::{
     Router,
@@ -178,7 +178,7 @@ fn validates_private_origins_and_never_accepts_untrusted_redirect_targets() {
 }
 
 #[tokio::test]
-async fn public_exports_use_artwork_rpc_and_private_redirects_stay_local() {
+async fn exports_use_authenticated_rpc_and_private_redirects_stay_on_provider() {
     // Only the child process uses a local image origin. Other tests may run concurrently.
     if let Ok(port) = env::var("MYMEDIA_TEST_EXPORT_PORT") {
         let endpoint = Endpoint::new(&format!("http://127.0.0.1:{port}"), "test-export").unwrap();
@@ -191,9 +191,45 @@ async fn public_exports_use_artwork_rpc_and_private_redirects_stay_local() {
         );
         assert_eq!(items[0].download(Some(&endpoint)).await.unwrap().1, "png");
         if cfg!(debug_assertions) {
+            assert_eq!(items[0].download(None).await.unwrap().1, "jpg");
+            assert!(
+                crate::tests::PEER_ONLY
+                    .scope((), items[0].download(None))
+                    .await
+                    .is_none()
+            );
+        }
+        let mut public = selected_assets(&record, &json!({"poster":true})).remove(0);
+        public.url.set_path("/missing.jpg");
+        assert!(public.download_from(&endpoint).await.unwrap().is_none());
+        assert!(
+            endpoint
+                .post::<ArtworkResponse>(
+                    "Artwork",
+                    &ArtworkRequest {
+                        address: public.url.to_string(),
+                        ..Default::default()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        public.url.set_path("/other.jpg");
+        assert!(public.download_from(&endpoint).await.is_err());
+        public.url.set_path("/offline.jpg");
+        assert!(public.download_from(&endpoint).await.is_err());
+        public.url.set_path("/invalid.jpg");
+        assert!(public.download_from(&endpoint).await.is_err());
+        assert!(items[2].download_from(&endpoint).await.is_err());
+        let mut private = selected_assets(&record, &json!({"backdrop":true})).remove(0);
+        private.url.set_path("/moved.jpg");
+        assert!(private.download_from(&endpoint).await.is_err());
+        if cfg!(debug_assertions) {
             assert_eq!(env::var("MYMEDIA_FIXTURE_PORT").unwrap(), port);
             assert_eq!(items[1].download(Some(&endpoint)).await.unwrap().1, "jpg");
             assert!(items[2].download(Some(&endpoint)).await.is_none());
+            assert_eq!(items[1].download(None).await.unwrap().1, "jpg");
+            assert!(items[2].download(None).await.is_none());
         }
         return;
     }
@@ -207,17 +243,71 @@ async fn public_exports_use_artwork_rpc_and_private_redirects_stay_local() {
                 assert_eq!(headers["connect-protocol-version"], "1");
                 assert_eq!(headers["content-type"], "application/proto");
                 let input = ArtworkRequest::decode_from_slice(&body).unwrap();
+                if input.address.ends_with("/missing.jpg") {
+                    return (
+                        axum::http::StatusCode::NOT_FOUND,
+                        br#"{"code":"not_found"}"#.to_vec(),
+                    );
+                }
+                if input.address.ends_with("/other.jpg") {
+                    return (
+                        axum::http::StatusCode::NOT_FOUND,
+                        br#"{"code":"unknown"}"#.to_vec(),
+                    );
+                }
+                if input.address.ends_with("/offline.jpg") {
+                    return (axum::http::StatusCode::NOT_FOUND, vec![]);
+                }
+                if input.address.ends_with("/invalid.jpg") {
+                    return (
+                        axum::http::StatusCode::OK,
+                        ArtworkResponse::default().encode_to_vec(),
+                    );
+                }
                 assert_eq!(input.address, "https://static.tvmaze.com/cover.jpg");
                 assert!(!input.cover);
                 let result = ArtworkResponse {
                     image: b"\x89PNG\r\n\x1a\n".to_vec(),
                     ..Default::default()
                 };
+                (axum::http::StatusCode::OK, result.encode_to_vec())
+            }),
+        )
+        .route(
+            "/mymedia.metadata.v1.MetadataService/Transfer",
+            post(|headers: HeaderMap, body: Bytes| async move {
+                assert_eq!(headers["authorization"], "Bearer test-export");
+                let q = TransferRequest::decode_from_slice(&body).unwrap();
+                let crate::transfer::Query::Asset(url) =
+                    serde_json::from_str(&q.query_json).unwrap()
+                else {
+                    panic!()
+                };
+                assert!(url.starts_with("https://pics.dmm.co.jp/"));
+                if url.ends_with("redirect.jpg") {
+                    return (axum::http::StatusCode::BAD_GATEWAY, vec![]);
+                }
+                let mut data = Vec::new();
+                let mut zip = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
+                serde_json::to_writer(&mut zip, &vec![255u8, 216, 255]).unwrap();
+                zip.finish().unwrap();
                 (
-                    [("content-type", "application/proto")],
-                    result.encode_to_vec(),
+                    if url.ends_with("moved.jpg") {
+                        axum::http::StatusCode::FOUND
+                    } else {
+                        axum::http::StatusCode::OK
+                    },
+                    TransferResponse {
+                        data,
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
                 )
             }),
+        )
+        .route(
+            "/images/cover.jpg",
+            get(|| async { b"\xff\xd8\xff".to_vec() }),
         )
         .route(
             "/images/private.jpg",

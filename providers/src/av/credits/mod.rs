@@ -6,17 +6,26 @@ use crate::{
 };
 pub use identity::{Actress, actress_sources};
 pub use review::{Evidence, Review};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod directory;
 mod identity;
+mod pairs;
 mod review;
 
 const CREDITS: [&str; 3] = ["actresses", "actors", "directors"];
 
-#[derive(Default)]
+impl Serialize for CreditNames {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        pairs::serialize("aliases", &self.aliases, s)
+    }
+}
+
+#[derive(Default, Deserialize)]
 pub struct CreditNames {
+    #[serde(deserialize_with = "pairs::deserialize")]
     // A conflicting alias must never be resolved by file order.
     aliases: BTreeMap<(bool, String), Option<String>>,
 }

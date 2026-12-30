@@ -1,5 +1,6 @@
 //! Cover selection uses the front panel of a jacket. Storage stays on the host.
 use super::Library;
+use crate::transfer::Query;
 use reqwest::{Client, Url};
 use std::collections::HashSet;
 
@@ -43,11 +44,15 @@ fn allowed_url(address: &str) -> Option<Url> {
     Some(url)
 }
 
-pub(super) async fn private_poster(client: &Client, address: &str) -> Option<(usize, Vec<u8>)> {
+pub(crate) async fn private_poster(client: &Client, address: &str) -> Option<(usize, Vec<u8>)> {
     download(client, allowed_url(address)?).await
 }
 
 pub(super) async fn download(client: &Client, url: Url) -> Option<(usize, Vec<u8>)> {
+    if crate::peer_only() {
+        return None;
+    }
+
     #[cfg(debug_assertions)]
     let url = match std::env::var("MYMEDIA_FIXTURE_PORT")
         .ok()
@@ -100,7 +105,16 @@ pub(super) async fn choose(
         if address.is_empty() || !seen.insert(address.clone()) {
             continue;
         }
-        let Some((width, bytes)) = private_poster(client, &address).await else {
+        let image = match library.peer() {
+            Some(peer) => {
+                if allowed_url(&address).is_none() {
+                    continue;
+                }
+                peer.transfer(Query::Jacket(address)).await.ok()
+            }
+            None => private_poster(client, &address).await,
+        };
+        let Some((width, bytes)) = image else {
             continue;
         };
         if width < best {

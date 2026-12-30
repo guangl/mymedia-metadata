@@ -1,12 +1,10 @@
 //! Read public supplements only by a verified external identifier.
-use super::{HTTP, NETWORK, Source, fetch_bytes};
+use super::{Action, HTTP, NETWORK, Source, fetch_bytes};
 use crate::fields::{string, valid_id};
 use crate::providers::media::wikidata::claim_values;
-use crate::reuse::{Recent, digest};
 use crate::source::detail::wikidata::{convert, languages};
 pub(crate) use pages::{douban, tvdb};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
@@ -26,6 +24,10 @@ async fn redirect(url: &str, prefix: &str) -> Option<String> {
 }
 
 async fn limited_redirect(network: &Semaphore, url: &str, prefix: &str) -> Option<String> {
+    if crate::peer_only() {
+        return None;
+    }
+
     let _permit = network.acquire().await.ok()?;
     let request = HTTP.get(url).timeout(Duration::from_secs(4));
     #[cfg(test)]
@@ -48,17 +50,6 @@ async fn limited_redirect(network: &Semaphore, url: &str, prefix: &str) -> Optio
     .then(|| key.to_owned())
 }
 
-// A short, bounded cache holds parsed public fields, never the original HTML.
-async fn recent(key: &str, read: impl Future<Output = Option<Value>>) -> Option<Value> {
-    static CACHE: LazyLock<Recent> = LazyLock::new(Recent::default);
-    let body = CACHE
-        .recent(digest(&[key.as_bytes()]), async {
-            Ok::<_, std::convert::Infallible>(read.await.map(|data| data.to_string()))
-        })
-        .await
-        .expect("infallible cache reader")?;
-    serde_json::from_str(&body).ok()
-}
 async fn page(url: &str) -> Option<String> {
     let bytes = fetch_bytes(HTTP.get(url).timeout(Duration::from_secs(5)))
         .await
@@ -94,6 +85,40 @@ fn links(item: &Value, provider: &str, id: &str, imdb: &str, movie: bool) -> Opt
 }
 
 impl Source {
+    pub(crate) async fn tvdb(
+        &self,
+        id: &str,
+        imdb: &str,
+        coord: Option<(&str, &str)>,
+    ) -> Option<Value> {
+        if let Some(result) = self
+            .remote(Action::Tvdb(
+                id.into(),
+                imdb.into(),
+                coord.map(|(s, e)| (s.into(), e.into())),
+            ))
+            .await
+        {
+            return result.ok().flatten();
+        }
+        if !self.direct_public() {
+            return None;
+        }
+        tvdb(id, imdb, &self.lang, coord).await
+    }
+    pub(crate) async fn douban(&self, id: &str, imdb: &str, movie: bool) -> Option<Value> {
+        if let Some(result) = self
+            .remote(Action::Douban(id.into(), imdb.into(), movie))
+            .await
+        {
+            return result.ok().flatten();
+        }
+        if !self.direct_public() {
+            return None;
+        }
+        douban(id, imdb, movie).await
+    }
+
     pub(crate) fn direct_public(&self) -> bool {
         matches!(self.endpoint, Ok(None)) && self.base.starts_with("https://")
     }
@@ -104,6 +129,16 @@ impl Source {
         known: &str,
         coord: Option<(&str, &str)>,
     ) -> Option<(String, Value)> {
+        if let Some(result) = self
+            .remote(Action::Maze(
+                imdb.into(),
+                known.into(),
+                coord.map(|(s, e)| (s.into(), e.into())),
+            ))
+            .await
+        {
+            return result.ok().flatten();
+        }
         if !self.direct_public() || self.name != "tvmaze" || !imdb_id(imdb) {
             return None;
         }
@@ -111,11 +146,7 @@ impl Source {
             known.to_owned()
         } else {
             let url = format!("https://api.tvmaze.com/lookup/shows?imdb={imdb}");
-            let data = recent(&url, async {
-                Some(json!({"id":redirect(&url,"https://api.tvmaze.com/shows/").await?}))
-            })
-            .await?;
-            string(&data["id"])
+            redirect(&url, "https://api.tvmaze.com/shows/").await?
         };
         if !valid_id("tvmaze", &id) {
             return None;
@@ -137,6 +168,18 @@ impl Source {
         imdb: &str,
         movie: bool,
     ) -> Option<Value> {
+        if let Some(result) = self
+            .remote(Action::LinkedFields(
+                wiki.into(),
+                provider.into(),
+                id.into(),
+                imdb.into(),
+                movie,
+            ))
+            .await
+        {
+            return result.ok().flatten();
+        }
         if !self.direct_public() || self.name != "wikidata" || !valid_id("wikidata", wiki) {
             return None;
         }
@@ -213,6 +256,12 @@ impl Source {
 // Series credits can be empty even when the season has a full cast.
 impl Source {
     pub(crate) async fn season_cast(&self, id: &str, season: &str) -> Option<Value> {
+        if let Some(result) = self
+            .remote(Action::SeasonCast(id.into(), season.into()))
+            .await
+        {
+            return result.ok().flatten();
+        }
         if !self.direct_public() || self.name != "tmdb" || !valid_id("tmdb", id) {
             return None;
         }
@@ -231,6 +280,9 @@ impl Source {
 
 impl Source {
     pub(crate) async fn subject_staff(&self, id: &str) -> Option<Value> {
+        if let Some(result) = self.remote(Action::Staff(id.into())).await {
+            return result.ok().flatten();
+        }
         if !self.direct_public() || self.name != "bangumi" || !valid_id("bangumi", id) {
             return None;
         }

@@ -13,6 +13,10 @@ static HTTP: LazyLock<Client> = LazyLock::new(|| {
 });
 
 pub(super) async fn get(url: &str, query: &[(&str, &str)]) -> Option<Value> {
+    if crate::peer_only() {
+        return None;
+    }
+
     #[cfg(debug_assertions)]
     let fixture = std::env::var("MYMEDIA_FIXTURE_PORT")
         .ok()

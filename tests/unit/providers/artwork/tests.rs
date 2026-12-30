@@ -180,26 +180,31 @@ async fn rejects_broken_redirects_and_unavailable_image_sources() {
     );
     let address = format!("{base}/redirect");
     let local = |url: &Url| url.host_str() == Some("127.0.0.1");
-    assert!(download(&address, local).await.is_none());
+    assert!(download(&address, local).await.unwrap().is_none());
     for path in ["missing", "invalid"] {
-        assert!(download(&format!("{base}/{path}"), local).await.is_none());
+        assert!(
+            download(&format!("{base}/{path}"), local)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
-    assert!(download("bad url", local).await.is_none());
+    assert!(download("bad url", local).await.unwrap().is_none());
     let url = Url::parse(&address).unwrap();
     let semaphore = Semaphore::new(1);
     assert!(
         transfer(url.clone(), local, false, None, &semaphore)
             .await
-            .is_none()
+            .is_err()
     );
     semaphore.close();
     assert!(
         transfer(url, local, false, Some(&Client::new()), &semaphore)
             .await
-            .is_none()
+            .is_err()
     );
-    assert!(download(&truncated_response().await, local).await.is_none());
+    assert!(download(&truncated_response().await, local).await.is_err());
     task.abort();
     let _ = task.await;
-    assert!(download(&address, local).await.is_none());
+    assert!(download(&address, local).await.is_err());
 }

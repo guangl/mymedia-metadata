@@ -1,11 +1,12 @@
 // Public mapping snapshot from https://github.com/open-ani/bangumi-tmdb (CC BY 4.0).
 use super::{Result, download, fixture};
 use reqwest::{Client, Url, redirect::Policy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
 
+#[derive(Deserialize, Serialize)]
 pub struct Snapshot {
     pub revision: String,
     pub generated_at: String,
@@ -13,6 +14,7 @@ pub struct Snapshot {
     pub episodes: Records,
 }
 
+#[derive(Deserialize, Serialize)]
 pub struct Records {
     pub count: i32,
     pub rows: Vec<Record>,
@@ -28,7 +30,7 @@ struct Document {
 
 // The host consumes these records in-process. Keep unknown target fields
 // intact without encoding and parsing a second snapshot.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Record {
     #[serde(rename = "bangumiId")]
     pub bangumi: i32,
@@ -37,7 +39,7 @@ pub struct Record {
     pub targets: Vec<Target>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Target {
     #[serde(rename = "type")]
     pub kind: String,

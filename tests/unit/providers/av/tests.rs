@@ -7,6 +7,7 @@ use super::{
 use crate::av::{Identifier, Library};
 use crate::collect::Source;
 use crate::providers::Failure;
+use crate::{Catalog, transfer::Query};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque};
@@ -121,12 +122,16 @@ async fn maps_a_product_to_its_canonical_dvd_before_searching_other_sources() {
 }
 
 pub(super) struct Shelf {
+    pub(super) peer: Option<crate::api::Endpoint>,
     pub(super) current: (usize, usize, bool),
     pub(super) patch: Value,
     pub(super) fail: bool,
 }
 
 impl Library for Shelf {
+    fn peer(&self) -> Option<&crate::api::Endpoint> {
+        self.peer.as_ref()
+    }
     fn patch(&self, record: &Value) -> Value {
         assert_eq!(record["query"], "ABC-123");
         self.patch.clone()
@@ -144,20 +149,30 @@ impl Library for Shelf {
 async fn private_harvest_returns_the_local_source_record() {
     let client = Client::new();
     let doc = json!({"content_id":"other12","dvd_id":"ABC-123"}).to_string();
-    let result = fixture(
-        vec![
-            ("/dvd_id=ABC-123/json", Ok(doc.clone())),
-            ("/combined=other12/json", Ok(doc)),
-            ("/movies/abc-123/", Ok(String::new())),
-            (
-                "/search?q=ABC-123&f=all&locale=zh",
-                Ok("<p class='empty-message'></p>".into()),
-            ),
-        ],
-        crate::harvest::private(&client, "ABC-123"),
-    )
-    .await
-    .unwrap();
+    let replies = vec![
+        ("/dvd_id=ABC-123/json", Ok(doc.clone())),
+        ("/combined=other12/json", Ok(doc)),
+        ("/movies/abc-123/", Ok(String::new())),
+        (
+            "/search?q=ABC-123&f=all&locale=zh",
+            Ok("<p class='empty-message'></p>".into()),
+        ),
+    ];
+    let catalog = Catalog::new("", "").unwrap();
+    for query in [
+        Query::Manual("ABC-123".into()),
+        Query::Private("ABC-123".into()),
+    ] {
+        assert!(
+            fixture(replies.clone(), catalog.transfer(query))
+                .await
+                .unwrap()
+                .starts_with(&[31, 139])
+        );
+    }
+    let result = fixture(replies, crate::harvest::private(&client, "ABC-123"))
+        .await
+        .unwrap();
     assert_eq!(result.record["query"], "ABC-123");
     assert_eq!(result.record["sources"].as_array().unwrap().len(), 3);
 }

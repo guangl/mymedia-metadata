@@ -148,6 +148,7 @@ enum Response {
     TooLarge,
 }
 struct Manual {
+    private: bool,
     endpoint: Endpoint,
     rating: Option<Rating>,
     response: Response,
@@ -155,6 +156,7 @@ struct Manual {
 impl Manual {
     fn new(endpoint: &Endpoint) -> Self {
         Self {
+            private: false,
             endpoint: endpoint.clone(),
             rating: None,
             response: Response::Normal,
@@ -162,6 +164,12 @@ impl Manual {
     }
 }
 impl Host for Manual {
+    fn private_peer(&self) -> Result<Option<Endpoint>, String> {
+        if matches!(self.response, Response::Offline) {
+            return Err("offline".into());
+        }
+        Ok(self.private.then(|| self.endpoint.clone()))
+    }
     fn backend(&self) -> Result<Backend, String> {
         if matches!(self.response, Response::Offline) {
             return Err("offline".into());
@@ -193,7 +201,30 @@ async fn manual_search_and_apply_validate_choices_ratings_and_record_size() {
         unreachable!()
     };
     let mut host = Manual::new(endpoint);
+    host.private = true;
     let client = Client::new();
+    assert!(
+        request(json!({"kind":"av","query":"ABC-123"}))
+            .run(&client, &host)
+            .await
+            .is_err()
+    );
+    assert!(
+        request(json!({"kind":"av","query":"bad"}))
+            .run(&client, &host)
+            .await
+            .is_err()
+    );
+    host.response = Response::Offline;
+    assert_eq!(
+        request(json!({"kind":"av","query":"ABC-123"}))
+            .run(&client, &host)
+            .await
+            .unwrap_err(),
+        "offline"
+    );
+    host.response = Response::Normal;
+    host.private = false;
     let mut q = request(json!({"kind":"movie","query":"Alias","provider":"wikidata","year":2024}));
     assert!(q.search_options(true).unwrap());
     q.check(true).unwrap();

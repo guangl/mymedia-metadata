@@ -1,5 +1,5 @@
 // Adapted for MyMedia from guangl/collect-metadata 4552833 (Apache-2.0).
-//! Choose images for an export. Private addresses never cross the RPC boundary.
+//! Choose images for an export. The peer revalidates private image origins.
 use crate::{api::Endpoint, artwork};
 use portraits::portraits;
 use reqwest::Url;
@@ -18,7 +18,7 @@ fn entries(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
 
-fn private_url(url: &Url) -> bool {
+pub(crate) fn private_url(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -49,11 +49,28 @@ fn asset_url(raw: &str) -> Option<Url> {
 
 impl Asset {
     pub async fn download(&self, endpoint: Option<&Endpoint>) -> Option<(Vec<u8>, &'static str)> {
+        if let Some(peer) = endpoint {
+            self.download_from(peer).await.ok().flatten()
+        } else if private_url(&self.url) {
+            artwork::download(self.url.as_str(), private_url)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            artwork::fetch_image(None, self.url.as_str(), false).await
+        }
+    }
+
+    /// A missing source image is recoverable. An RPC failure must not replace an existing export.
+    pub async fn download_from(&self, peer: &Endpoint) -> Result<Option<artwork::Image>, String> {
         let address = self.url.as_str();
         if private_url(&self.url) {
-            artwork::download(address, private_url).await
+            let data: Option<Vec<u8>> = peer
+                .transfer(crate::transfer::Query::Asset(address.into()))
+                .await?;
+            artwork::checked_reply(data)
         } else {
-            artwork::fetch_image(endpoint, address, false).await
+            artwork::peer_image(peer, address, false).await
         }
     }
 }

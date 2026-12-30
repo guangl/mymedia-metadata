@@ -228,6 +228,15 @@ async fn handles_each_operation_without_unverified_external_identifiers() {
         json!({"Unresolved":[]})
     );
     for (provider, action) in [
+        ("wikidata", json!({"SeasonCast":["bad","1"]})),
+        ("bangumi", json!({"Staff":"bad"})),
+        (
+            "wikidata",
+            json!({"LinkedFields":["bad","tmdb","bad","",false]}),
+        ),
+        ("tvmaze", json!({"Maze":["bad","bad",["1","2"]]})),
+        ("wikidata", json!({"Tvdb":["bad","bad",["1","2"]]})),
+        ("wikidata", json!({"Douban":["bad","bad",false]})),
         ("wikidata", json!({"Movie":{"title":"Film","year":""}})),
         ("tvmaze", json!({"Series":{"title":"Film","year":""}})),
         ("tvmaze", json!({"Anime":{"id":"1"}})),
@@ -333,6 +342,12 @@ fn dispatch(action: Action) -> Value {
             assert!(fields.get("path").is_none());
             json!({"title":"长夜","path":"injected"})
         }
+        Action::SeasonCast(..)
+        | Action::Staff(..)
+        | Action::LinkedFields(..)
+        | Action::Maze(..)
+        | Action::Tvdb(..)
+        | Action::Douban(..) => Value::Null,
         _ => panic!("unexpected operation"),
     }
 }
@@ -376,6 +391,22 @@ async fn forwards_typed_results_and_restricts_fields_applied_by_the_collector() 
         "Night"
     );
     assert_eq!(source.anibt("42").await.unwrap()["bangumiId"], "42");
+    let mut local =
+        Source::configured_client("bangumi", "en", "tv".into(), String::new(), None).unwrap();
+    local.base = "http://127.0.0.1:1".into();
+    for s in [&source, &local] {
+        let coord = Some(("1", "2"));
+        assert!(s.subject_staff("42").await.is_none());
+        assert!(s.season_cast("42", "1").await.is_none());
+        assert!(s.by_imdb("tt1234567", "42", coord).await.is_none());
+        assert!(
+            s.linked_fields("Q1", "tmdb", "42", "", false)
+                .await
+                .is_none()
+        );
+        assert!(s.tvdb("42", "", coord).await.is_none());
+        assert!(s.douban("42", "", false).await.is_none());
+    }
     let aired = "2010-02-03".parse().unwrap();
     assert_eq!(
         source.linked_episode(42, 9, aired, None).await.unwrap()["id"],

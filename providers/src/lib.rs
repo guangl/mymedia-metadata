@@ -42,6 +42,28 @@ pub mod subscriptions;
 #[cfg(test)]
 #[path = "../../tests/unit/providers/tests.rs"]
 mod tests;
+pub mod transfer;
+
+fn peer_only() -> bool {
+    #[cfg(test)]
+    if tests::PEER_ONLY.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    cfg!(feature = "peer-only")
+}
+
+/// Long-lived RPC configuration. Entity caches belong only to a single Catalog.
+pub struct CatalogFactory {
+    client: Client,
+    tmdb: String,
+    bangumi: String,
+}
+
+impl CatalogFactory {
+    pub fn for_request(&self) -> Catalog {
+        Catalog::with_client(self.client.clone(), &self.tmdb, &self.bangumi)
+    }
+}
 
 pub struct Catalog {
     client: Client,
@@ -85,6 +107,18 @@ impl Catalog {
             bangumi: Bangumi::authenticated(bangumi).unwrap_or_default(),
         }
     }
+
+    pub fn into_factory(self) -> CatalogFactory {
+        CatalogFactory {
+            tmdb: self.key(MediaProvider::Tmdb).unwrap_or_default().to_owned(),
+            bangumi: self
+                .key(MediaProvider::Bangumi)
+                .unwrap_or_default()
+                .to_owned(),
+            client: self.client,
+        }
+    }
+
     /// Retain the connection pool and credentials, never previous search hits.
     pub fn for_request(&self) -> Self {
         Self::with_credentials(self.client.clone(), |provider| {

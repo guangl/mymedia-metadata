@@ -7,6 +7,8 @@ fn siblings_only_supply_unlocked_work_and_same_season_fields() {
     let mut job = Job::new("series", "99 9", "zh-CN");
     job.season = "1".into();
     job.episode = "2".into();
+    assert_eq!(job.related_scope("bangumi"), (true, "1"));
+    assert_eq!(job.related_scope("tmdb"), (false, ""));
     job.fields =
         json!({"_remember":{"provider":"tmdb","id":"66584"},"title":"Edit","imdb":"tt5487318"});
     job.locked.push("logo".into());

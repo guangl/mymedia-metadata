@@ -547,6 +547,19 @@ async fn lookup_rejects_invalid_portraits_and_retries_only_missing_releases() {
         "/pics.dmm.co.jp/mono/actjpgs/profile.jpg",
         get(|| async { portrait_bytes() }),
     );
+    let catalog = crate::Catalog::new("", "").unwrap();
+    assert!(
+        websites(
+            app.clone(),
+            fixture(
+                vec![(combined, Ok(data.to_string()))],
+                catalog.transfer(crate::transfer::Query::Portrait("ABCD-123".into(), 1))
+            )
+        )
+        .await
+        .unwrap()
+        .starts_with(&[31, 139])
+    );
     assert_eq!(
         websites(
             app,

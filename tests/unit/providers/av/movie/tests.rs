@@ -1,7 +1,8 @@
 use super::{chinese_text, enrich, localized, movie_by_number, private_movie, private_summary};
 use crate::av::tests::{Shelf, fixture};
+use crate::{api::Endpoint, av::poster};
 use reqwest::Client;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[test]
@@ -62,6 +63,7 @@ fn preserves_the_original_title_and_avoids_counting_cast_aliases_twice() {
 async fn looks_up_only_the_number_and_reports_a_missing_record_without_private_paths() {
     let client = Client::new();
     let mut shelf = Shelf {
+        peer: None,
         current: (400, 600, true),
         patch: json!({}),
         fail: false,
@@ -113,4 +115,40 @@ async fn looks_up_only_the_number_and_reports_a_missing_record_without_private_p
             assert_eq!(data["summary"], previous["summary"]);
         }
     }
+}
+
+#[tokio::test]
+async fn unavailable_peer_never_falls_back_to_direct_lookups() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = Shelf {
+        patch: Value::Null,
+        current: (0, 0, false),
+        fail: true,
+        peer: Some(
+            Endpoint::new(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                "fixture",
+            )
+            .unwrap(),
+        ),
+    };
+    drop(listener);
+    let client = Client::new();
+    assert!(
+        movie_by_number(&client, &peer, "ABC-123".into(), &Value::Null, "en")
+            .await
+            .is_err()
+    );
+    assert!(
+        poster::choose(
+            &client,
+            &peer,
+            "ABC-123",
+            "file:///x".into(),
+            "https://pics.dmm.co.jp/cover.jpg".into(),
+            String::new()
+        )
+        .await
+        .is_none()
+    );
 }

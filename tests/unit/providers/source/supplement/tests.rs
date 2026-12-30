@@ -148,3 +148,16 @@ async fn linked_labels_are_optional_and_require_a_matching_entry() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn peer_only_denies_direct_access() {
+    crate::tests::PEER_ONLY
+        .scope((), async {
+            assert!(
+                super::redirect("http://127.0.0.1:1", "http")
+                    .await
+                    .is_none()
+            );
+        })
+        .await;
+}

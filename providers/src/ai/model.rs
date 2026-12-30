@@ -44,6 +44,10 @@ impl Model {
         limit: usize,
         timeout: Duration,
     ) -> Result<String, &'static str> {
+        if crate::peer_only() {
+            return Err("请通过元数据服务访问来源");
+        }
+
         let mut body = json!({
             "model": self.model,
             "messages": [

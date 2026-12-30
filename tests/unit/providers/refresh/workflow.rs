@@ -40,6 +40,7 @@ struct Fixture {
     chapters: usize,
     saved: Option<Value>,
     fail_related: bool,
+    deny_second_wiki: bool,
     deny_second_subject: bool,
     empty_error: bool,
     fail_dates: bool,
@@ -74,6 +75,9 @@ impl Host for Fixture {
     }
     fn source(&self, name: &str, lang: &str, kind: String) -> Result<Source> {
         let mut calls = self.calls.lock().unwrap();
+        if self.deny_second_wiki && name == "wikidata" && calls.iter().any(|v| v == "wikidata") {
+            return Err(ConnectError::unavailable("second request"));
+        }
         if self.deny_second_subject && name == "bangumi" && calls.iter().any(|v| v == "bangumi") {
             return Err(ConnectError::unavailable("second request"));
         }
@@ -494,6 +498,22 @@ async fn verified_sources_fill_only_missing_facts_and_keep_episode_evidence_loca
         assert_eq!(data["episodeSummary"], "Synopsis");
         assert!(data["_tvdb"].is_null() && data["_tvmaze"].is_null());
         assert!(data["backdrop"].as_str().unwrap().ends_with("fanart/a.jpg"));
+        let blocked = Fixture {
+            direct: true,
+            deny_second_wiki: true,
+            ..Default::default()
+        };
+        let mut partial = json!({"wikidata":"Q42"});
+        fill(
+            &blocked,
+            &Job::new("movie", "Film", "zh-CN"),
+            "tmdb",
+            "42",
+            &mut partial,
+            false,
+        )
+        .await;
+        assert!(partial["summary"].is_null());
         let mut film = json!({"wikidata":"Q42"});
         fill(
             &host,

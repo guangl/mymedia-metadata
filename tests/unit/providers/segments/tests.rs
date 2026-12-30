@@ -229,3 +229,16 @@ fn identity_merges_only_consistent_series_ids_inside_the_library() {
     empty.add("imdb", "tt9999999");
     assert_eq!(empty.imdb, "tt1234567");
 }
+
+#[tokio::test]
+async fn peer_only_denies_direct_access() {
+    crate::tests::PEER_ONLY
+        .scope((), async {
+            assert!(
+                super::sources::get("http://127.0.0.1:1", &[])
+                    .await
+                    .is_none()
+            );
+        })
+        .await;
+}

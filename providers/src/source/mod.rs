@@ -157,6 +157,22 @@ fn request_error(error: reqwest::Error) -> ConnectError {
 }
 
 async fn fetch_bytes(request: RequestBuilder) -> Result<Vec<u8>> {
+    // HTML and portrait requests also enter here without passing through fetch().
+    #[cfg(feature = "peer-only")]
+    if !request
+        .try_clone()
+        .and_then(|req| req.build().ok())
+        .is_some_and(|req| {
+            req.method() == reqwest::Method::POST
+                && req.headers().contains_key("connect-protocol-version")
+                && req
+                    .url()
+                    .path()
+                    .contains("/mymedia.metadata.v1.MetadataService/")
+        })
+    {
+        return Err(fail());
+    }
     let _permit = NETWORK.acquire().await.map_err(|_| fail())?;
     #[cfg(test)]
     let request = crate::tests::routed(request);

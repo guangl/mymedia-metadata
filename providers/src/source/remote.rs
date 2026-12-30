@@ -13,6 +13,12 @@ use std::time::Instant;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Action {
+    SeasonCast(String, String),
+    Staff(String),
+    LinkedFields(String, String, String, String, bool),
+    Maze(String, String, Option<(String, String)>),
+    Tvdb(String, String, Option<(String, String)>),
+    Douban(String, String, bool),
     Collect(super::Identify),
     Profiles(Profiles),
     Auxiliary(Auxiliary),
@@ -155,6 +161,25 @@ impl Source {
 
     async fn execute(&self, action: Action) -> Result<Value> {
         match action {
+            Action::SeasonCast(id, season) => Ok(json!(self.season_cast(&id, &season).await)),
+            Action::Staff(id) => Ok(json!(self.subject_staff(&id).await)),
+            Action::LinkedFields(w, p, id, i, m) => {
+                Ok(json!(self.linked_fields(&w, &p, &id, &i, m).await))
+            }
+            Action::Maze(i, id, c) => Ok(json!(
+                self.by_imdb(&i, &id, c.as_ref().map(|(s, e)| (s.as_str(), e.as_str())))
+                    .await
+            )),
+            Action::Tvdb(id, i, c) => Ok(json!(
+                super::supplement::tvdb(
+                    &id,
+                    &i,
+                    &self.lang,
+                    c.as_ref().map(|(s, e)| (s.as_str(), e.as_str()))
+                )
+                .await
+            )),
+            Action::Douban(id, i, m) => Ok(json!(super::supplement::douban(&id, &i, m).await)),
             Action::Collect(query) => Ok(json!(self.identify(query).await?)),
             Action::Profiles(op) => self.profiles(op).await,
             Action::Auxiliary(op) => self.auxiliary(op).await,

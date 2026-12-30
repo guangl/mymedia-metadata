@@ -35,15 +35,15 @@ python3 tests/portable.py
 
 | 功能 | 执行位置 |
 | --- | --- |
-| TMDB、Bangumi、TVmaze、Wikidata 公开作品搜索、采集详情、关联来源查询、采集凭据验证 | 内置库或独立服务 |
+| TMDB、Bangumi、TVmaze、Wikidata 公开作品搜索、采集详情、关联来源查询、采集凭据验证 | 独立元数据服务 |
 | 自动匹配、订阅预览用的作品候选与主要详情请求 | 同上，保留原始编号及字段供片屿复核 |
 | 模型消歧与字段补全 | 仅独立元数据服务。按需配置 `MYMEDIA_DEEPSEEK_API_KEY`、`MYMEDIA_DEEPSEEK_MODEL`。采集消歧也可使用自定义的 `MYMEDIA_METADATA_AI_URL`、`MYMEDIA_METADATA_AI_MODEL` 和可选的 `MYMEDIA_METADATA_AI_API_KEY` |
 | 人物和角色、合集、作品关系、季集列表与百科补充 | 查询库按业务请求访问来源、校验编号并整理结果 |
-| 私密媒体的番号识别、标题与简介选择、封面比较 | 片屿进程内的查询库。只向相应来源查询已识别的番号，不把文件名或路径发到独立服务 |
-| 片库语言策略、人物照片与封面保存、公开海报下载 | 片屿 |
-| 路径、订阅候选缓存、字段锁、任务和重试、调用翻译服务、写库、导出 | 片屿 |
+| 私密媒体的番号识别、标题与简介选择、封面比较 | 片屿在本地识别番号，独立元数据服务通过 `Transfer` 查询来源。无需发送本地文件名或路径 |
+| 图片下载与保存 | 独立元数据服务下载图片，片屿按片库策略保存照片与封面 |
+| 片库语言策略、路径、订阅候选缓存、字段锁、任务和重试、调用翻译服务、写库、导出 | 片屿 |
 
-服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。独立服务仅在单次请求内合并重复查询。片屿主服务负责数据库查询、缓存复用与保存，查询库和 AI 补全均不持有数据库读写接口。主服务通过环境变量为订阅配置元数据来源。
+服务不接收媒体目录、片库令牌、数据库连接或任意上游网址。独立服务仅在单次请求内合并重复查询。片屿主服务负责数据库查询、缓存复用与保存，查询库和 AI 补全均不持有数据库读写接口。在相应子服务中配置来源凭据。
 
 ## 在本机运行
 
@@ -55,9 +55,9 @@ cargo build --locked
 MYMEDIA_BIND=127.0.0.1:8789 target/debug/mymedia-metadata
 ```
 
-启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只填写服务根地址。留空时片屿使用进程内的查询库。修改后重启相应进程。
+启动片屿前，在它的运行环境中设置相同的 `MYMEDIA_METADATA_TOKEN` 和 `MYMEDIA_METADATA_URL=http://127.0.0.1:8789`。只填写服务根地址。留空时片屿无法查询外部元数据，含图片的自动导出将等待服务配置。修改后重启相应进程。
 
-TMDB 需要 `MYMEDIA_TMDB_API_KEY`。Bangumi 可选用 `MYMEDIA_BANGUMI_TOKEN`。内置模式由主进程读取来源环境变量，远程模式由独立服务读取。两种模式均不读取数据库中的旧凭据。采集页面的来源验证会检查选中的查询后端。
+在元数据服务设置 `MYMEDIA_TMDB_API_KEY` 和可选的 `MYMEDIA_BANGUMI_TOKEN`。采集页面通过服务验证凭据。
 
 ### 使用容器
 
@@ -76,9 +76,9 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
 
 在主服务中设置 `MYMEDIA_METADATA_URL` 和 `MYMEDIA_METADATA_TOKEN`。进程直接运行时可用 `http://127.0.0.1:8789`，同一容器网络内可用 `http://metadata:8789`。只填服务根地址。令牌须与元数据服务一致。
 
-电影默认查 Wikidata，电视剧默认查 TVmaze。要优先使用 TMDB，在元数据服务配置 `MYMEDIA_TMDB_API_KEY`，在主服务设置 `MYMEDIA_METADATA_TMDB=1`，即可移除主服务旧配置中的 `TMDB_API_KEY`。为兼容现有配置，保留旧密钥也会选用 TMDB，密钥不会发送给元数据服务。已订阅的人物和作品仍按原来源编号查询。
+订阅资源查询由独立的 discovery 服务执行。在该服务设置 `TMDB_API_KEY` 即可使用 TMDB，主服务通过订阅查询接口获取实际来源名称。
 
-电影和电视剧检索共用 `Search`，返回原名、编号、年份和海报。公开人物、作品关系、季集、中文别名核对、Bangumi 检索与周历走 `Subscription`。订阅规则、分季判断、私有来源、资源检索与交付留在主服务。配置了服务地址而请求失败时，不会绕过服务直连该公开来源。清空地址并重启可恢复独立直连模式。
+元数据服务提供 `Search`、`Subscription` 和 `Transfer` 等接口。查询失败时由调用方决定何时重试，主服务不直连外部来源。
 
 ## ConnectRPC 接口
 
@@ -86,7 +86,8 @@ docker run --rm --read-only --cap-drop ALL -p 127.0.0.1:8789:8789 \
 
 | 方法 | 请求和响应 |
 | --- | --- |
-| `Artwork` | 传公开图片的 HTTPS 地址 `address`。封面使用 `cover: true`，其他导出图片省略该字段。服务检查来源、每次跳转和图片格式，返回最多 12 MiB 的 `image` 字节。私密来源的图片保留在本机获取。 |
+| `Artwork` | 传公开图片的 HTTPS 地址 `address`。封面使用 `cover: true`，其他导出图片省略该字段。服务检查来源、每次跳转和图片格式，返回最多 12 MiB 的 `image` 字节。 |
+| `Transfer` | 按[查询类型](providers/src/transfer.rs)读取番剧映射、评分或私密来源资料。导出私密图片使用 `Asset`，解压后得到图片字节数组或表示缺图的 `null`。 |
 | `Lookup` | 传 `provider`、`id`、`language` 和 `movie`。剧集可同时给出数字 `season`、`episode`，另可指定 `group` 和 `batch`。需要补全时，改传 `evidenceJson`、`missing` 和 `language`。解析响应中的 `fieldsJson` 获取结果。 |
 | `Resolve` | 传 `provider`、`kind`（movie、tv、person 或 character）、`language`、`batch` 和 `actionJson`。后者是[业务操作](providers/src/source/remote.rs)序列化后的 JSON 字符串。跨来源消歧时，改传 `candidatesJson`、`kind`（movie 或 tv）。原有 `cacheScope` 字段仍可传入，服务不会跨请求保留候选或决策。响应中的 `resultJson` 包含此次操作的结果。 |
 | `Search` | 按 `kind`（movie 或 series）、`query` 和 `language` 检索，可选 `provider`。解析 `resultJson` 获取 `candidates` 和 `notes`。设置 `selectMatch` 可同时匹配，可选 `year`。`selected` 从 0 开始，缺省时留待复核。手动模型推荐使用 `manual`，无需事先调用 `Validate`。 |
@@ -121,11 +122,11 @@ rpc Resolve '{"provider":"bangumi","kind":"tv","language":"zh-CN","batch":false,
 | [进程入口](src/main.rs) 与 [RPC 服务](src/http.rs) | 监听、鉴权、请求限制与关闭 |
 | [目录规则](core/src/catalog.rs)、[分集清单](core/src/inventory.rs)、[观看顺序](core/src/ordering.rs) 和 [采集命令](core/src/harvest.rs) | 依据调用方传入的记录或条件判断映射、资料质量、缺集和状态转换。见[规则测试](tests/core/) |
 | [共享查询库](providers/src/lib.rs) | 来源选择、搜索、详情与结果合并 |
-| [导出图片](providers/src/assets/) | 按来源选择封面、背景、剧照与人员照片，识别职务并去重。私密来源的图片只由进程内查询库下载。 |
+| [导出图片](providers/src/assets/) | 按来源选择封面、背景、剧照与人员照片，识别职务并去重。通过元数据服务下载图片。来源缺图时写入导出清单，服务不可用时自动导出保留已有文件并等待重试。 |
 | [逐字段补缺](providers/src/refresh/fallback.rs)、[公开补充来源](providers/src/source/supplement/) | 校验作品标识和分集日期，利用调用方提供的同剧记录、分集表、季演职员、Bangumi、Wikidata、TVmaze、[TheTVDB](https://thetvdb.com/) 和豆瓣公开资料补齐空白。见[共享规则测试](tests/unit/providers/refresh/fallback/)和[来源测试](tests/unit/providers/source/supplement/) |
 | [单次详情查询](providers/src/source/detail/mod.rs) | 作品、季集与来源特有字段 |
 | [自动采集](providers/src/selection.rs)和[来源合并](providers/src/matching.rs) | 优先核实已绑定的作品，再按固定顺序合并补充字段 |
-| [手工采集](providers/src/harvest.rs)、[AI 匹配](providers/src/ai/)和[本地化](providers/src/localization/) | 查找候选、核对年份、匹配消歧与语言检查。仅独立元数据服务读取模型地址和密钥，内置查询库不启用模型客户端 |
+| [手工采集](providers/src/harvest.rs)、[AI 匹配](providers/src/ai/)和[本地化](providers/src/localization/) | 查找候选、核对年份、匹配消歧与语言检查。仅独立元数据服务读取模型地址和密钥 |
 | [候选消歧与字段补全](providers/src/resolution.rs) | `Search` 可返回选中序号，`Resolve` 在给定候选中匹配，`Lookup` 根据来源证据补全缺失字段。模型配置留在服务端 |
 | [业务查询](providers/src/source/mod.rs) | 人物、关系、合集、节目表和百科补充 |
 | [女优身份来源](providers/src/av/credits/identity.rs) | 仅匹配明确的女演员署名和无歧义的 R18.dev 编号，库内 ID 与历史别名由主服务维护。 |

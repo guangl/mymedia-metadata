@@ -1,4 +1,4 @@
-use super::{imdb_id, page, recent, redirect};
+use super::{imdb_id, page, redirect};
 use crate::fields::{string, valid_id};
 use crate::source::detail::wikidata::convert;
 use chrono::NaiveDate;
@@ -177,7 +177,7 @@ pub(crate) async fn tvdb(
         return None;
     }
     let url = format!("https://thetvdb.com/dereferrer/series/{id}");
-    let mut data = recent(&format!("{url}/{lang}"), async {
+    let mut data = async {
         let slug = redirect(&url, "https://thetvdb.com/series/").await?;
         let mut result = show(
             &page(&format!("https://thetvdb.com/series/{slug}")).await?,
@@ -186,7 +186,7 @@ pub(crate) async fn tvdb(
         )?;
         result["_slug"] = json!(slug);
         Some(result)
-    })
+    }
     .await?;
     if !imdb.is_empty() && !data["imdb"].is_null() && data["imdb"] != imdb {
         return None;
@@ -196,7 +196,7 @@ pub(crate) async fn tvdb(
             .as_str()
             .expect("cached show includes its validated slug");
         let all = format!("https://thetvdb.com/series/{slug}/allseasons/official");
-        if let Some(rows) = recent(&all, async { episodes(&page(&all).await?, slug) }).await {
+        if let Some(rows) = page(&all).await.and_then(|html| episodes(&html, slug)) {
             let key = format!(
                 "S{:02}E{:02}",
                 s.parse::<u32>().ok()?,
@@ -250,10 +250,7 @@ pub(crate) async fn douban(id: &str, imdb: &str, movie: bool) -> Option<Value> {
         return None;
     }
     let url = format!("https://movie.douban.com/subject/{id}/");
-    recent(&format!("{url}{imdb}/{movie}"), async {
-        subject(&page(&url).await?, id, imdb, movie)
-    })
-    .await
+    subject(&page(&url).await?, id, imdb, movie)
 }
 
 #[cfg(test)]

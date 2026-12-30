@@ -4,7 +4,7 @@ use crate::collect::LookupResponse;
 use crate::mymedia::metadata::v1::{
     DetailsRequest, DetailsResponse, DocumentRequest, DocumentResponse, LookupRequest,
     LookupResponse as WorkResponse, ResolveRequest, ResolveResponse, SearchRequest, SearchResponse,
-    ValidateRequest, ValidateResponse,
+    TransferRequest, ValidateRequest, ValidateResponse,
 };
 use crate::providers::media::{MediaKind, MediaProvider, SearchResult, Tmdb, bangumi::Bangumi};
 use buffa::{DecodeError, Message};
@@ -134,6 +134,10 @@ pub struct Endpoint {
     client: Client,
 }
 
+fn missing_reply() -> String {
+    UNAVAILABLE.into()
+}
+
 fn unavailable(_: reqwest::Error) -> String {
     UNAVAILABLE.into()
 }
@@ -158,6 +162,7 @@ impl Endpoint {
             .push("mymedia.metadata.v1.MetadataService")
             .push("");
         Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(65))
@@ -168,6 +173,16 @@ impl Endpoint {
                 token: token.into(),
                 client,
             })
+    }
+
+    pub(crate) fn transfer_request(&self, query_json: String) -> reqwest::RequestBuilder {
+        self.rpc(
+            "Transfer",
+            &TransferRequest {
+                query_json,
+                ..Default::default()
+            },
+        )
     }
 
     fn rpc(&self, method: &str, input: &impl Message) -> reqwest::RequestBuilder {
@@ -227,13 +242,25 @@ impl Endpoint {
         method: &str,
         request: &impl Message,
     ) -> Result<R, String> {
+        self.post_optional(method, request)
+            .await?
+            .ok_or_else(missing_reply)
+    }
+
+    pub(crate) async fn post_optional<R: Message>(
+        &self,
+        method: &str,
+        request: &impl Message,
+    ) -> Result<Option<R>, String> {
         let response = self
             .rpc(method, request)
             .send()
             .await
             .map_err(unavailable)?;
-        let bytes = read_body(response).await?;
-        R::decode_from_slice(&bytes).map_err(invalid_message)
+        read_body(response)
+            .await?
+            .map(|bytes| R::decode_from_slice(&bytes).map_err(invalid_message))
+            .transpose()
     }
 }
 
@@ -254,10 +281,10 @@ fn invalid_response(_: serde_json::Error) -> String {
     UNAVAILABLE.into()
 }
 
-async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
+async fn read_body(mut response: reqwest::Response) -> Result<Option<Vec<u8>>, String> {
     let status = response.status().as_u16();
     match status {
-        200 | 400 | 422 => (),
+        200 | 400 | 404 | 422 => (),
         401 | 403 => return Err("元数据服务拒绝访问，请检查令牌".into()),
         429 => return Err("元数据服务繁忙，请稍后重试".into()),
         _ => return Err(UNAVAILABLE.into()),
@@ -269,11 +296,20 @@ async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
         }
         bytes.extend_from_slice(&chunk);
     }
+    if status == 404 {
+        // Only a Connect not_found is an asset miss. An absent RPC route is an outage.
+        let error: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+        return if error["code"] == "not_found" {
+            Ok(None)
+        } else {
+            Err(UNAVAILABLE.into())
+        };
+    }
     if status != 200 {
         let problem: Problem = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
         return Err(problem.message);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 impl Catalog {

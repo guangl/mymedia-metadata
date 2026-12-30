@@ -3,6 +3,7 @@
 import argparse
 import base64
 import concurrent.futures
+import gzip
 import json
 import os
 import subprocess
@@ -126,6 +127,8 @@ class Source(BaseHTTPRequestHandler):
                 return self.answer(302, Location="/t/p/w500/cover.png")
             if key == "external.jpg":
                 return self.answer(302, Location="https://other.test/cover.png")
+            if key in ("429.jpg", "503.jpg"):
+                return self.answer(int(key[:3]))
             if key == "broken.jpg":
                 return self.answer(200, b"<html>not an image")
             if key == "loop.jpg":
@@ -446,6 +449,8 @@ def call(action, body, status=200, *, token="internal"):
             assert result.get("selected") == expected, result
         if method == "Segments":
             return result
+        if method == "Transfer":
+            return json.loads(gzip.decompress(base64.b64decode(result["data"])))
         if method == "Artwork":
             return base64.b64decode(result["image"])
         if method != "Validate":
@@ -574,10 +579,19 @@ def catalogues():
     call("work/document", dict(provider="tmdb", language="en", movie=True,
                                operation={"work": {"id": "../3", "basic": True}}), 400)
     print("SCENARIO catalogue.lookup")
+    call("transfer", {"queryJson": "{}"}, 400)
+    call("transfer", {"queryJson": json.dumps({"Jacket": "file:///etc/hosts"})}, 503)
+    private = {"queryJson": json.dumps({"Asset": "https://pics.dmm.co.jp/w500/cover.png"})}
+    call("transfer", private, 401, token="other")
+    assert bytes(call("transfer", private)) == PIXEL
+    call("transfer", {"queryJson": json.dumps({"Asset": "https://pics.dmm.co.jp/503.jpg"})}, 503)
+    assert call("transfer", {"queryJson": json.dumps({"Asset": "https://other.test/a.jpg"})}) is None
     origin = "https://image.tmdb.org/t/p/w500/"
     assert call("artwork", dict(address=origin + "cover.png", cover=True)) == PIXEL
     assert call("artwork", dict(address=origin + "redirect.jpg")) == PIXEL
     call("artwork", dict(address=origin + "cover.png"), 401, token="other")
+    for name in ("429.jpg", "503.jpg"):
+        call("artwork", dict(address=origin + name), 503)
     for name in ("broken.jpg", "large.jpg", "external.jpg", "missing.png", "loop.jpg"):
         call("artwork", dict(address=origin + name), 404)
     for bad in [

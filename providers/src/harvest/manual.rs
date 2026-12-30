@@ -20,6 +20,7 @@ pub struct Rating {
 }
 
 pub trait Host: Sync {
+    fn private_peer(&self) -> Result<Option<crate::api::Endpoint>, String>;
     fn backend(&self) -> Result<Backend, String>;
     fn localize(
         &self,
@@ -153,8 +154,15 @@ impl Request {
     pub async fn run(self, client: &Client, host: &impl Host) -> Result<Value, String> {
         let mut identity = Value::Null;
         let result = if self.kind == MediaKind::Av {
-            // Private lookups never require a working public service configuration.
-            private(client, &self.query).await?
+            match host.private_peer()? {
+                Some(peer) => {
+                    peer.transfer(crate::transfer::Query::Manual(
+                        Identifier::parse(&self.query)?.formatted,
+                    ))
+                    .await?
+                }
+                None => private(client, &self.query).await?,
+            }
         } else {
             let backend = host.backend()?;
             match self.lookup().collect(&backend, &self.external).await? {
