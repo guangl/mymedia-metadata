@@ -2,10 +2,12 @@ use super::{Release, parse as parse_page, portrait, release, summary};
 use crate::av::Identifier;
 use crate::av::collect;
 use crate::av::tests::fixture;
+use crate::collect::Source;
 use crate::collect::make_lookup;
 use crate::providers::Failure;
 use crate::providers::media::MediaKind;
-use crate::tests::log_only_host;
+use crate::tests::{log_only_host, websites};
+use axum::{Router, routing::get};
 use reqwest::Client;
 use serde_json::{Value, json};
 
@@ -193,6 +195,15 @@ fn selects_only_the_authenticated_maker_and_separates_dvd_fields() {
         assert_eq!(page.fields["actresses"], json!(["甲", "乙"]));
         assert_eq!(page.fields["release_date"], "2026-07-01");
         assert_eq!(page.fields["runtime_minutes"], 110);
+        for invalid in ["", &"x".repeat(201)] {
+            let bad = html
+                .replace("田中", invalid)
+                .replace("甲", invalid)
+                .replace("110分", "未知");
+            let result = parse_page(&bad, &verified).unwrap();
+            assert!(!result.fields.contains_key("directors"));
+            assert_eq!(result.fields["actresses"], json!(["乙"]));
+        }
         let invalid = html
             .replace("2026年7月1日", "2026年2月30日")
             .replace("110分", "0分");
@@ -203,8 +214,8 @@ fn selects_only_the_authenticated_maker_and_separates_dvd_fields() {
     }
 }
 
-#[test]
-fn binds_aircontrol_short_titles_to_a_unique_cast_member_and_profile() {
+#[tokio::test]
+async fn binds_aircontrol_short_titles_to_a_unique_cast_member_and_profile() {
     let code = Identifier::parse("OAE-123").unwrap();
     let mut record = source();
     record["sources"][0]["data"]["combined_json"] = json!({"content_id":"oae00123",
@@ -231,6 +242,39 @@ fn binds_aircontrol_short_titles_to_a_unique_cast_member_and_profile() {
     <dd><span class="works-info-desc-tx"><span>DVD</span>OAE123</span></dd></dl></div></div>
     <img class="works-info-profile-img" alt="林花" src="/contents/idol/39/39-s.jpg"></section>"#;
     assert!(parse(page, &verified).is_some());
+    let entry = &record["sources"][0]["data"]["combined_json"];
+    let app = Router::new().route(
+        "/www.i-dol.tv/contents/idol/39/39-s.jpg",
+        get(|| async { portrait_bytes() }),
+    );
+    let client = Client::new();
+    let got = websites(
+        app,
+        fixture(
+            vec![
+                ("/combined=oae00123/json", Ok(entry.to_string())),
+                ("/works/detail/oae123/", Ok(page.into())),
+            ],
+            crate::av::actress_portrait(&client, "OAE-123", 1),
+        ),
+    )
+    .await;
+    assert_eq!(got, Some(portrait_bytes()));
+    for bad in [
+        page.replace("39/", "x/"),
+        page.replace("39/", "/"),
+        page.replace("39/", "39"),
+        page.replace("/idol/detail/", "/untrusted/"),
+        page.replace("alt=\"林花\"", "alt=\"李花\""),
+        page.replace("href=", "data-link="),
+    ] {
+        assert!(portrait::profile(&bad, &verified, "林花").is_none());
+    }
+    assert!(portrait::profile(page, &verified, "他人").is_none());
+    assert!(parse(&page.replace("<a ", "<a>林秋</a><a "), &verified).is_none());
+    let mut multiple = record.clone();
+    multiple["sources"][0]["data"]["combined_json"]["actresses"] = json!([{}, {}]);
+    assert!(parse(page, &release(&code, &multiple).unwrap()).is_none());
     assert!(parse_page(&page.replace("林花", "林秋"), &verified).is_none());
     assert_eq!(
         portrait::profile(page, &verified, "林花").unwrap(),
@@ -331,4 +375,184 @@ fn supports_kanji_titles_and_one_masked_character_but_rejects_a_changed_edition(
         assert!(parse_page(&page, &verified).is_some());
         assert!(parse_page(&page.replace("春", "夏"), &verified).is_none());
     }
+}
+
+fn portrait_bytes() -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+    data.extend(80u32.to_be_bytes());
+    data.extend(100u32.to_be_bytes());
+    data.extend([0; 16]);
+    data
+}
+
+#[tokio::test]
+async fn publisher_portraits_require_verified_work_cast_profile_and_image() {
+    let code = Identifier::parse("ABCD-123").unwrap();
+    let client = Client::new();
+    let mut entry = source()["sources"][0]["data"]["combined_json"].clone();
+    assert!(
+        portrait::fallback(&client, &code, &entry, 1)
+            .await
+            .is_none()
+    );
+    entry["dvd_id"] = json!("");
+    for cast in [
+        json!([{"id":0,"name_kanji":"林花"}]),
+        json!([{"id":0}]),
+        json!([{}]),
+    ] {
+        entry["actresses"] = cast;
+        assert!(
+            portrait::fallback(&client, &code, &entry, 0)
+                .await
+                .is_none()
+        );
+    }
+    for cast in [
+        json!([{"id":1,"name_kanji":" "}]),
+        json!([{"id":1,"name_kanji":"林花"},{"id":2,"name_kanji":"林花"}]),
+    ] {
+        entry["actresses"] = cast;
+        assert!(
+            portrait::fallback(&client, &code, &entry, 1)
+                .await
+                .is_none()
+        );
+    }
+    entry["actresses"] = json!([{"id":1,"name_kanji":"林花"}]);
+    let work=PAGE.replace(r#"<div class="p-workPage__table">"#,r#"<div class="p-workPage__table"><div class="item"><div class="th">女優</div><div class="td"><a href="https://s1s1s1.com/actress/detail/123">林花</a></div></div>"#);
+    let profile = r#"<main><section><div class="p-profile__title"><h2 class="top">林花</h2></div><div class="p-profile__imgArea"><img data-src="https://cdn.up-timely.com/image/2/actress_main/123/abc12345.jpg"></div></section></main>"#;
+    let first = "s1s1s1.com/works/detail/ABCD123";
+    let verified = super::verified(&code, &entry).unwrap();
+    assert!(portrait::profile(PAGE, &verified, "林花").is_none());
+    assert!(portrait::profile(&work.replace("href=", "data-link="), &verified, "林花").is_none());
+    let empty = PAGE.replace("p-workPage__text", "omitted");
+    assert!(
+        fixture(vec![(first, Ok(empty))], summary(&client, &code, &source()))
+            .await
+            .is_none()
+    );
+    let second = "s1s1s1.com/actress/detail/123";
+    for responses in [
+        vec![(first, Err(Failure::NotFound))],
+        vec![(first, Ok(String::new()))],
+        vec![(first, Ok(work.clone())), (second, Err(Failure::NotFound))],
+        vec![(first, Ok(work.clone())), (second, Ok(String::new()))],
+        vec![
+            (first, Ok(work.clone())),
+            (second, Ok(profile.replace("h2", "h3"))),
+        ],
+    ] {
+        assert!(
+            fixture(responses, portrait::fallback(&client, &code, &entry, 1))
+                .await
+                .is_none()
+        );
+    }
+    let app = Router::new().route(
+        "/cdn.up-timely.com/image/2/actress_main/123/abc12345.jpg",
+        get(|| async { portrait_bytes() }),
+    );
+    let response = websites(
+        app,
+        fixture(
+            vec![(first, Ok(work)), (second, Ok(profile.into()))],
+            portrait::fallback(&client, &code, &entry, 1),
+        ),
+    )
+    .await;
+    assert_eq!(response, Some(portrait_bytes()));
+    let wrong = Source {
+        provider: "other",
+        status: "ok",
+        url: String::new(),
+        fields: Default::default(),
+        note: None,
+        data: Value::Null,
+    };
+    assert!(super::lookup(&client, &code, &wrong).await.is_none());
+    assert!(summary(&client, &code, &json!({})).await.is_none());
+    let mut unknown = entry.clone();
+    unknown["maker_name_en"] = Value::Null;
+    assert!(super::verified(&code, &unknown).is_none());
+    unknown["maker_name_en"] = json!("unknown");
+    assert!(super::verified(&code, &unknown).is_none());
+    let release = super::verified(&code, &entry).unwrap();
+    assert!(!super::matches_title(&"長".repeat(30), &release, &[]));
+    entry["title_ja"] = json!("空".repeat(31));
+    assert!(!super::matches_title(
+        &"長".repeat(30),
+        &super::verified(&code, &entry).unwrap(),
+        &[]
+    ));
+}
+
+#[tokio::test]
+async fn lookup_rejects_invalid_portraits_and_retries_only_missing_releases() {
+    let client = Client::new();
+    let lookup = |number| crate::av::actress_portrait(&client, number, 1);
+    let combined = "/combined=abcd00123/json";
+    let missing = || Err(Failure::NotFound);
+    let data = json!({"content_id":"abcd00123","actresses":[{"id":1,"image_url":"profile.jpg"}]});
+    assert!(lookup("!").await.is_none());
+    let mismatch = json!({"content_id":"zzzz00123"}).to_string();
+    assert!(
+        fixture(
+            vec![
+                (combined, Ok(mismatch)),
+                ("/dvd_id=ABCD-123/json", missing()),
+                ("/combined=abcd123/json", missing())
+            ],
+            lookup("ABCD-123")
+        )
+        .await
+        .is_none()
+    );
+    for app in [
+        Router::new(),
+        Router::new().fallback(|| async {
+            let mut small = portrait_bytes();
+            small[19] = 20;
+            small
+        }),
+    ] {
+        assert!(
+            websites(
+                app,
+                fixture(vec![(combined, Ok(data.to_string()))], lookup("ABCD-123"))
+            )
+            .await
+            .is_none()
+        );
+    }
+    assert!(
+        fixture(
+            vec![(combined, Err(Failure::Transient("busy".into())))],
+            lookup("ABCD-123")
+        )
+        .await
+        .is_none()
+    );
+    for (code, mut replies) in [
+        (
+            "ABCD-123",
+            vec![(combined, missing()), ("/dvd_id=ABCD-123/json", missing())],
+        ),
+        ("ABCD123", vec![("/dvd_id=ABCD123/json", missing())]),
+    ] {
+        replies.push(("/combined=abcd123/json", missing()));
+        assert!(fixture(replies, lookup(code)).await.is_none());
+    }
+    let app = Router::new().route(
+        "/pics.dmm.co.jp/mono/actjpgs/profile.jpg",
+        get(|| async { portrait_bytes() }),
+    );
+    assert_eq!(
+        websites(
+            app,
+            fixture(vec![(combined, Ok(data.to_string()))], lookup("ABCD-123"))
+        )
+        .await,
+        Some(portrait_bytes())
+    );
 }

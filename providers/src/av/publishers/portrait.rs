@@ -35,7 +35,7 @@ pub(super) fn profile(body: &str, release: &Release<'_>, name: &str) -> Option<S
         )?;
         return Some(format!("https://www.i-dol.tv{path}"));
     }
-    let work = one(doc.root_element(), "main .p-workPage")?;
+    let work = one(doc.root_element(), "main .p-workPage").expect("already verified by parse");
     let page = Page { work, air: false };
     let link = unique(
         page.cast()?
@@ -60,7 +60,7 @@ pub(super) fn image(body: &str, namespace: &str, id: &str, name: &str) -> Option
     let prefix = format!("https://cdn.up-timely.com/image/{namespace}/actress_main/{id}/");
     let images = selector(".p-profile__imgArea img[data-src]");
     main.select(&images).find_map(|img| {
-        let url = img.attr("data-src")?;
+        let url = img.attr("data-src").expect("selected by data-src");
         let stem = url.strip_prefix(&prefix)?.strip_suffix(".jpg")?;
         ((8..=120).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_alphanumeric()))
             .then(|| url.to_owned())
@@ -90,13 +90,16 @@ pub(in crate::av) async fn fallback(
             "https://{}/actress/detail/{target}",
             release.studio.host
         ))
-        .ok()?;
+        .expect("fixed studio host and numeric profile ID");
         let html = request(client, &url, "text/html").await.ok()?;
         image(&html, namespace, &target, name)?
     } else {
         target
     };
-    poster::download(client, Url::parse(&address).ok()?)
-        .await
-        .map(|(_, bytes)| bytes)
+    poster::download(
+        client,
+        Url::parse(&address).expect("verified publisher image URL"),
+    )
+    .await
+    .map(|(_, bytes)| bytes)
 }

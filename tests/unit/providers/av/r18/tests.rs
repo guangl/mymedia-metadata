@@ -1,4 +1,4 @@
-use super::{identifies, lookup, portrait_url, value_or};
+use super::{identifies, lookup, portrait_url, valid_portrait, value_or};
 use crate::{
     av::{Identifier, tests::fixture},
     providers::Failure,
@@ -129,5 +129,23 @@ fn portrait_requires_one_matching_actress_and_a_safe_image_file() {
         ".jpg",
     ] {
         assert!(portrait_url(&json!({"actresses":[{"id":1,"image_url":file}]}), 1).is_none());
+    }
+}
+
+#[test]
+fn rejects_placeholders_oversized_names_and_invalid_portrait_dimensions() {
+    for (id, file) in [
+        (0, "a.jpg".into()),
+        (1, format!("{}.jpg", "x".repeat(101))),
+        (1, "a.png".into()),
+    ] {
+        assert!(portrait_url(&json!({"actresses":[{"id":id,"image_url":file}]}), id).is_none());
+    }
+    for (w, h) in [(63u32, 80u32), (80, 63), (90, 80), (80, 241)] {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        bytes.extend(w.to_be_bytes());
+        bytes.extend(h.to_be_bytes());
+        bytes.extend([0; 16]);
+        assert!(!valid_portrait(&bytes));
     }
 }

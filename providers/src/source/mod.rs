@@ -158,6 +158,8 @@ fn request_error(error: reqwest::Error) -> ConnectError {
 
 async fn fetch_bytes(request: RequestBuilder) -> Result<Vec<u8>> {
     let _permit = NETWORK.acquire().await.map_err(|_| fail())?;
+    #[cfg(test)]
+    let request = crate::tests::routed(request);
     let response = request.send().await.map_err(request_error)?;
     if (response.status().is_server_error() || response.status() == StatusCode::UNAUTHORIZED)
         && response

@@ -14,7 +14,7 @@ pub struct Related {
     pub guide: Value,
 }
 
-const WORK: &[&str] = &[
+pub(super) const WORK: &[&str] = &[
     "title",
     "original",
     "summary",
@@ -50,14 +50,14 @@ const WORK: &[&str] = &[
     "imdbScore",
     "imdbVotes",
 ];
-const SEASON: &[&str] = &[
+pub(super) const SEASON: &[&str] = &[
     "seasonTitle",
     "seasonPoster",
     "directors",
     "writer",
     "studio",
 ];
-const EPISODE: &[&str] = &["episodeTitle", "episodeSummary", "episodeAirDate", "still"];
+pub(super) const EPISODE: &[&str] = &["episodeTitle", "episodeSummary", "episodeAirDate", "still"];
 
 fn blank(v: &Value, key: &str) -> bool {
     let text = string(&v[key]);
@@ -69,6 +69,16 @@ struct Gaps<'a> {
     data: &'a mut Value,
 }
 impl Gaps<'_> {
+    fn same_series(&self, row: &Value) -> bool {
+        row["series"] == self.job.series
+            && row["year"] == self.job.year
+            && row["locked"].as_array().is_some_and(Vec::is_empty)
+            && ["imdb", "wikidata"].iter().all(|key| {
+                self.field(key).is_empty()
+                    || blank(&row["fields"], key)
+                    || row["fields"][key] == self.field(key)
+            })
+    }
     fn need(&self, key: &str) -> bool {
         !self.job.locked.iter().any(|v| v == key)
             && blank(self.data, key)
@@ -100,6 +110,17 @@ impl Gaps<'_> {
             let b = string(&v[key]);
             a.is_empty() || b.is_empty() || a == b || (key == "date" && a.get(..4) == b.get(..4))
         })
+    }
+    fn linked(&mut self, extra: &Value, tvdb: &mut String, douban: &mut String) {
+        if !self.consistent(extra) {
+            return;
+        }
+        self.copy(extra, WORK);
+        self.copy(extra, &["directors", "_tvmaze"]);
+        if tvdb.is_empty() {
+            *tvdb = string(&extra["_tvdb"]);
+        }
+        *douban = string(&extra["_douban"]);
     }
     fn episode(&mut self, other: &Value, exact: bool) {
         let air = self.field("episodeAirDate");
@@ -172,6 +193,14 @@ pub(super) fn binding(job: &Job) -> Option<(String, String)> {
         .then(|| (name.into(), id.into()))
 }
 
+fn cast_season(job: &Job) -> String {
+    job.identification
+        .as_ref()
+        .map(|v| string(&v["verified"]["season"]))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| job.season.clone())
+}
+
 pub(super) async fn fill(
     host: &impl Host,
     job: &Job,
@@ -228,15 +257,7 @@ pub(super) async fn fill(
     {
         let peers = host.related(job, "tmdb", show).await;
         for row in peers.siblings {
-            if row["series"] == job.series
-                && row["year"] == job.year
-                && row["locked"].as_array().is_some_and(Vec::is_empty)
-                && ["imdb", "wikidata"].iter().all(|key| {
-                    gaps.field(key).is_empty()
-                        || blank(&row["fields"], key)
-                        || row["fields"][key] == gaps.field(key)
-                })
-            {
+            if gaps.same_series(&row) {
                 gaps.copy(
                     &row["fields"],
                     &[
@@ -274,12 +295,7 @@ pub(super) async fn fill(
             && string(&job.fields["groupId"]).is_empty()
             && let Ok(mut src) = host.source("tmdb", &job.language, "tv".into())
         {
-            let season = job
-                .identification
-                .as_ref()
-                .map(|v| string(&v["verified"]["season"]))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| job.season.clone());
+            let season = cast_season(job);
             set_batch(&mut src, job);
             if let Ok(Some(cast)) =
                 timeout(Duration::from_secs(5), src.season_cast(id, &season)).await
@@ -352,15 +368,8 @@ pub(super) async fn fill(
                 src.linked_fields(&wiki, provider, id, &imdb, movie),
             )
             .await
-                && gaps.consistent(&extra)
             {
-                gaps.copy(&extra, WORK);
-                gaps.copy(&extra, &["directors"]);
-                if tvdb.is_empty() {
-                    tvdb = string(&extra["_tvdb"]);
-                }
-                douban = string(&extra["_douban"]);
-                gaps.copy(&extra, &["_tvmaze"]);
+                gaps.linked(&extra, &mut tvdb, &mut douban);
             }
         }
         let imdb = gaps.field("imdb");

@@ -20,7 +20,7 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use buffa::Message;
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use reqwest::{
-    Client,
+    Client, RequestBuilder, Url,
     header::{AUTHORIZATION, HeaderValue},
 };
 use serde_json::{Value, json};
@@ -969,4 +969,37 @@ fn credential_loader_only_requests_supported_providers() {
         _ => panic!("unexpected credential request"),
     });
     assert!(catalog.tmdb.is_some());
+}
+
+// Scope loopback routing to the calling test. Keep the original host in the path
+// so fixtures check both the selected provider and its request path.
+tokio::task_local! {
+    static SITE: u16;
+}
+
+pub(crate) async fn websites<T>(app: Router, test: impl Future<Output = T>) -> T {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let result = SITE.scope(port, test).await;
+    server.abort();
+    result
+}
+
+pub(crate) fn routed(request: RequestBuilder) -> RequestBuilder {
+    let Ok(port) = SITE.try_with(|v| *v) else {
+        return request;
+    };
+    let (client, request) = request.build_split();
+    let mut request = request.unwrap();
+    let url = request.url_mut();
+    let mut local = Url::parse(&format!(
+        "http://127.0.0.1:{port}/{}{}",
+        url.host_str().unwrap(),
+        url.path()
+    ))
+    .unwrap();
+    local.set_query(url.query());
+    *url = local;
+    RequestBuilder::from_parts(client, request)
 }

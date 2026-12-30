@@ -37,12 +37,13 @@ fn prefers_chinese_then_original_over_english_promotions() {
 #[test]
 fn preserves_the_original_title_and_avoids_counting_cast_aliases_twice() {
     let record = json!({"sources":[
-        {"fields":{"actresses":["Amy","Amy","B",""]}},
+        {"provider":"R18.dev","status":"ok","data":{"combined_json":{"actresses":[{"id":1,"name":"Amy"}]}},"fields":{"actresses":["Amy","Amy","B",""]}},
         {"fields":{"actresses":["甲","乙"]},"data":{"chinese_metadata":{"title":"本地标题"}}}
     ], "fields":{"title_original":"Original"}});
     let mut data = json!({});
     enrich(&record, &mut data, "zh-CN", &json!({}));
     assert_eq!(data["performerCount"], 2);
+    assert_eq!(data["_actressSources"]["amy"], 1);
     assert_eq!(data["original"], "Original");
     assert_eq!(data["title"], "本地标题");
     enrich(&record, &mut data, "ja", &json!({}));

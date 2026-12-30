@@ -67,7 +67,7 @@ fn verified<'a>(code: &Identifier, entry: &'a Value) -> Option<Release<'a>> {
         || !(3..=5).contains(&digits.len())
         || !digits.bytes().all(|c| c.is_ascii_digit())
         // Digital and DVD entries can use the padded and compact product IDs respectively.
-        || (entry["content_id"] != poster::content_id(&code.formatted)?
+        || (entry["content_id"] != poster::content_id(&code.formatted).expect("validated DVD prefix and digits")
             && entry["content_id"] != code.compact)
         || entry["dvd_id"]
             .as_str()
@@ -293,7 +293,10 @@ pub async fn summary(client: &Client, code: &Identifier, record: &Value) -> Opti
     let release = release(code, record)?;
     let body = request(client, &release.url(), "text/html").await.ok()?;
     let source = parse(&body, &release)?;
-    let summary = source.fields.get("description_original")?.as_str()?;
+    let summary = source
+        .fields
+        .get("description_original")
+        .and_then(Value::as_str)?;
     tracing::info!("已从发行方补全同一版本的日文简介");
     Some(summary.to_owned())
 }

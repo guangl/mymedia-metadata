@@ -17,7 +17,7 @@ tokio::task_local! {
 }
 
 pub(super) async fn request(_: &Client, url: &Url, accept: &str) -> Result<String, Failure> {
-    assert!(accept.contains("text/html"));
+    assert!(accept.contains("text/html") || accept == "application/json");
     REPLIES.with(|q| {
         let mut q = q.borrow_mut();
         let index = q

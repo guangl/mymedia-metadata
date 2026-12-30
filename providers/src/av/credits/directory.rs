@@ -1,6 +1,10 @@
 //! Fetch the public roster as a whole. Never include library or title data in requests.
 use super::{CreditNames, Evidence, valid};
-use crate::{fields::chinese_text, providers::request};
+#[cfg(test)]
+use crate::av::tests::request;
+use crate::fields::chinese_text;
+#[cfg(not(test))]
+use crate::providers::request;
 use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use reqwest::{Client, Url};
 use scraper::{Html, Selector};
@@ -25,8 +29,8 @@ impl CreditNames {
 }
 
 async fn pages(client: &Client) -> Option<(String, String)> {
-    let zh = Url::parse("https://aduo.com.tw/talents?lang=zh-TW").ok()?;
-    let ja = Url::parse("https://aduo.com.tw/talents?lang=ja").ok()?;
+    let zh = Url::parse("https://aduo.com.tw/talents?lang=zh-TW").expect("static directory URL");
+    let ja = Url::parse("https://aduo.com.tw/talents?lang=ja").expect("static directory URL");
     tokio::try_join!(
         request(client, &zh, "text/html"),
         request(client, &ja, "text/html")
@@ -39,8 +43,11 @@ fn cards(html: &str) -> BTreeMap<String, String> {
     Html::parse_document(html)
         .select(&selector)
         .filter_map(|card| {
-            let path = card.attr("href")?.strip_prefix("/talent?slug=")?;
-            let name = card.attr("title")?.trim();
+            let path = card
+                .attr("href")
+                .expect("selected by href")
+                .strip_prefix("/talent?slug=")?;
+            let name = card.attr("title").expect("selected by title").trim();
             (!path.is_empty() && valid(name)).then(|| (path.to_owned(), name.to_owned()))
         })
         .collect()
@@ -105,7 +112,8 @@ impl Evidence {
     async fn category(&mut self, client: &Client, category: &str) -> Option<()> {
         let mut continuation = Value::Null;
         for _ in 0..30 {
-            let mut url = Url::parse("https://ja.wikipedia.org/w/api.php").ok()?;
+            let mut url =
+                Url::parse("https://ja.wikipedia.org/w/api.php").expect("static directory URL");
             url.query_pairs_mut().extend_pairs([
                 ("action", "query"),
                 ("generator", "categorymembers"),

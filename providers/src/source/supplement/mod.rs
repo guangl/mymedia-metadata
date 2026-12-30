@@ -8,6 +8,7 @@ pub(crate) use pages::{douban, tvdb};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 mod pages;
 #[cfg(test)]
@@ -21,13 +22,15 @@ pub(crate) fn imdb_id(s: &str) -> bool {
 
 // Parse the one documented redirect but never follow an arbitrary Location.
 async fn redirect(url: &str, prefix: &str) -> Option<String> {
-    let _permit = NETWORK.acquire().await.ok()?;
-    let response = HTTP
-        .get(url)
-        .timeout(Duration::from_secs(4))
-        .send()
-        .await
-        .ok()?;
+    limited_redirect(&NETWORK, url, prefix).await
+}
+
+async fn limited_redirect(network: &Semaphore, url: &str, prefix: &str) -> Option<String> {
+    let _permit = network.acquire().await.ok()?;
+    let request = HTTP.get(url).timeout(Duration::from_secs(4));
+    #[cfg(test)]
+    let request = crate::tests::routed(request);
+    let response = request.send().await.ok()?;
     if !response.status().is_redirection() {
         return None;
     }
@@ -50,10 +53,10 @@ async fn recent(key: &str, read: impl Future<Output = Option<Value>>) -> Option<
     static CACHE: LazyLock<Recent> = LazyLock::new(Recent::default);
     let body = CACHE
         .recent(digest(&[key.as_bytes()]), async {
-            Ok::<_, ()>(read.await.map(|data| data.to_string()))
+            Ok::<_, std::convert::Infallible>(read.await.map(|data| data.to_string()))
         })
         .await
-        .ok()??;
+        .expect("infallible cache reader")?;
     serde_json::from_str(&body).ok()
 }
 async fn page(url: &str) -> Option<String> {
@@ -245,8 +248,9 @@ impl Source {
             ("writer", &["脚本"][..]),
         ] {
             let names = data
-                .as_array()?
-                .iter()
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter(|row| {
                     row["relation"]
                         .as_str()

@@ -3,7 +3,7 @@ use crate::fields::{string, valid_id};
 use crate::source::detail::wikidata::convert;
 use chrono::NaiveDate;
 use scraper::{ElementRef, Html, Selector};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 fn select(css: &str) -> Selector {
     Selector::parse(css).expect("constant CSS selector")
@@ -56,7 +56,8 @@ fn show(html: &str, id: &str, lang: &str) -> Option<Value> {
     }
     for link in doc.select(&select("a[href]")) {
         if let Some(v) = link
-            .attr("href")?
+            .attr("href")
+            .expect("selected by href")
             .strip_prefix("https://www.imdb.com/title/")
         {
             let imdb = v.trim_end_matches('/');
@@ -132,7 +133,7 @@ fn show(html: &str, id: &str, lang: &str) -> Option<Value> {
 
 fn episodes(html: &str, slug: &str) -> Option<Value> {
     let doc = Html::parse_document(html);
-    let mut rows = json!({});
+    let mut rows = Map::new();
     let prefix = format!("/series/{slug}/episodes/");
     for row in doc.select(&select("li.list-group-item")).take(10000) {
         let Some(label) = row.select(&select(".episode-label")).next().map(text) else {
@@ -148,7 +149,7 @@ fn episodes(html: &str, slug: &str) -> Option<Value> {
             continue;
         }
         if rows.get(&label).is_some() {
-            rows[&label] = Value::Null;
+            rows.insert(label, Value::Null);
             continue;
         }
         let air = row.select(&select("ul li")).find_map(|el| date(&text(el)));
@@ -161,9 +162,9 @@ fn episodes(html: &str, slug: &str) -> Option<Value> {
             .select(&select("img"))
             .filter_map(|img| img.attr("data-src").or_else(|| img.attr("src")))
             .find(|url| art(url));
-        rows[&label] = json!({"episodeTitle":text(link),"episodeSummary":summary,"episodeAirDate":air,"still":still});
+        rows.insert(label,json!({"episodeTitle":text(link),"episodeSummary":summary,"episodeAirDate":air,"still":still}));
     }
-    (!rows.as_object()?.is_empty()).then_some(rows)
+    (!rows.is_empty()).then_some(Value::Object(rows))
 }
 
 pub(crate) async fn tvdb(
@@ -191,7 +192,9 @@ pub(crate) async fn tvdb(
         return None;
     }
     if let Some((s, e)) = coord {
-        let slug = data["_slug"].as_str()?;
+        let slug = data["_slug"]
+            .as_str()
+            .expect("cached show includes its validated slug");
         let all = format!("https://thetvdb.com/series/{slug}/allseasons/official");
         if let Some(rows) = recent(&all, async { episodes(&page(&all).await?, slug) }).await {
             let key = format!(
@@ -200,7 +203,9 @@ pub(crate) async fn tvdb(
                 e.parse::<u32>().ok()?
             );
             if let Some(ep) = rows[&key].as_object() {
-                data.as_object_mut()?.extend(ep.clone());
+                for (key, value) in ep {
+                    data[key] = value.clone();
+                }
             }
         }
     }

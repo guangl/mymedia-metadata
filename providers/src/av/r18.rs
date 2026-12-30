@@ -203,7 +203,7 @@ pub async fn actress_portrait(client: &Client, number: &str, id: i64) -> Option<
         let url = Url::parse(&format!(
             "https://r18.dev/videos/vod/movies/detail/-/combined={content}/json"
         ))
-        .ok()?;
+        .expect("fixed host and alphanumeric content ID");
         match fetch_json(client, &url).await {
             Ok(value) if identifies(&code, &value) => value,
             Err(Failure::Transient(_) | Failure::Unavailable(_)) => return None,

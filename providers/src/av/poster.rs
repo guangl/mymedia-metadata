@@ -57,7 +57,10 @@ pub(super) async fn download(client: &Client, url: Url) -> Option<(usize, Vec<u8
             .expect("loopback URL with a numeric port and an already parsed path"),
         None => url,
     };
-    let mut response = client.get(url).send().await.ok()?;
+    let request = client.get(url);
+    #[cfg(test)]
+    let request = crate::tests::routed(request);
+    let mut response = request.send().await.ok()?;
     const LIMIT: u64 = 8 * 1024 * 1024;
     if !response.status().is_success() || response.content_length().unwrap_or(0) > LIMIT {
         return None;

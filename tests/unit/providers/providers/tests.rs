@@ -16,7 +16,18 @@ async fn handles_timeouts_request_errors_and_uncacheable_streams() {
         .timeout(Duration::from_millis(50))
         .build()
         .unwrap();
-    for host in ["r18.dev", "www.javdatabase.com", "javdb.com", "s1s1s1.com"] {
+    for host in [
+        "r18.dev",
+        "www.javdatabase.com",
+        "javdb.com",
+        "s1s1s1.com",
+        "moodyz.com",
+        "ideapocket.com",
+        "madonna-av.com",
+        "attackers.net",
+        "premium-beauty.com",
+        "www.i-dol.tv",
+    ] {
         let url = Url::parse(&format!("https://{host}/test")).unwrap();
         let result = request_text(&url, &|_| client.get(&local)).await;
         assert!(matches!(result, Err(Failure::Transient(message)) if message.contains("超时")));

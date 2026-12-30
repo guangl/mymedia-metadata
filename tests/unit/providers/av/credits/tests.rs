@@ -1,5 +1,7 @@
 use super::{CreditNames, Evidence, actress_sources, directory::roster};
+use crate::{av::tests::fixture, providers::Failure};
 use crate::{localization::Texts, refresh::translation::translation_inputs};
+use reqwest::Client;
 use serde_json::json;
 
 fn names() -> CreditNames {
@@ -111,7 +113,7 @@ fn unsupported_names_remain_pending_without_promoting_a_guess_or_an_unrelated_cr
     directory.add(false, "林叶", "另一个人", "https://example.org/someone");
     directory.add(false, "林はる", "林小叶", "https://example.org/a");
     directory.add(false, "林はる", "林春", "https://example.org/b");
-    let review = directory.review(config, "", std::iter::empty());
+    let review = directory.review(config, "", [].iter());
     assert_eq!((review.confirmed, review.pending), (0, 2));
     let mut film = json!({"actors":"林はる","directors":"林はる"});
     CreditNames::with_evidence(config, &review.evidence).apply(&mut film, &[], "zh-CN");
@@ -127,14 +129,14 @@ fn promotes_only_linked_original_names_and_retains_them_when_offline() {
         {"ns":0,"pageid":123,"title":"林はる (AV監督)","langlinks":[{"lang":"zh","title":"林晴葉 (导演)"}]},
         {"ns":0,"pageid":124,"title":"ゆき","langlinks":[{"lang":"en","title":"冰雪"}]}
     ]}})).unwrap();
-    let first = directory.review(config, "", std::iter::empty());
+    let first = directory.review(config, "", [].iter());
     assert_eq!((first.confirmed, first.pending), (1, 0));
     assert!(
         first
             .evidence
             .contains("https://ja.wikipedia.org/?curid=123")
     );
-    let later = Evidence::default().review(config, &first.evidence, std::iter::empty());
+    let later = Evidence::default().review(config, &first.evidence, [].iter());
     assert_eq!(first.evidence, later.evidence);
     let names = CreditNames::promotions(config, &later.evidence);
     let mut a = json!({"directors":"林叶","actors":"林はる","title":"林秋新作","summary":"林叶执导","original":"林はる"});
@@ -160,7 +162,7 @@ fn promotes_only_linked_original_names_and_retains_them_when_offline() {
 #[test]
 fn automatically_reviews_new_machine_names_and_updates_prose_only_on_their_films() {
     let mut film = json!({"actors":"林春","title":"林春的新作","_machine":{"actors":"林春"},"_machineSource":{"actors":"林はる"}});
-    let old = Evidence::default().review("", "", [&film].into_iter());
+    let old = Evidence::default().review("", "", std::slice::from_ref(&film).iter());
     assert_eq!(old.pending, 1);
     let mut directory = Evidence::default();
     directory.add(
@@ -169,7 +171,7 @@ fn automatically_reviews_new_machine_names_and_updates_prose_only_on_their_films
         "林晴叶",
         "https://aduo.com.tw/talent?slug=example",
     );
-    let next = directory.review("", &old.evidence, [&film].into_iter());
+    let next = directory.review("", &old.evidence, std::slice::from_ref(&film).iter());
     let names = CreditNames::promotions("", &next.evidence);
     names.reconcile(&mut film, &[], "zh-CN");
     assert_eq!(film["actors"], "林晴叶");
@@ -196,4 +198,241 @@ fn actress_ids_require_an_unambiguous_source_and_an_explicit_role() {
     assert_eq!(people[0].r18_id, Some(1));
     assert_eq!(people[1].r18_id, None);
     assert!(!people[1].aliases.contains("林花"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_directory_requires_shared_profiles_and_complete_pagination() {
+    let client = Client::new();
+    let card = |slug: &str, name: &str| {
+        format!(r#"<a class="creator-wall-link" href="/talent?slug={slug}" title="{name}"></a>"#)
+    };
+    let ja = card("a", "林はる") + &card("b", "林あき") + &card("c", "Aki");
+    let zh = card("a", "林葉")
+        + &card("b", "Aki")
+        + &card("c", "秋&lt;")
+        + &card("x", "未知")
+        + &card("", "空");
+    let pages = || vec![("lang=zh-TW", Ok(zh.clone())), ("lang=ja", Ok(ja.clone()))];
+    let public = fixture(pages(), CreditNames::directory(&client))
+        .await
+        .unwrap();
+    let names = CreditNames::default().with_directory(&public);
+    assert_eq!(
+        names.actresses(&json!({"actresses":"林はる"}), &json!({}))[0].display,
+        "林叶"
+    );
+    let page = json!({"query":{"pages":[
+        {"ns":0,"pageid":2,"title":"春ゆき (AV女優)","langlinks":[{"lang":"zh","title":"春雪"}]},
+        {"ns":0,"pageid":3,"title":"冬 (AV男優)","langlinks":[{"lang":"zh","title":"冬天"}]},
+        {"ns":1,"langlinks":[{"lang":"zh"}]},{"ns":0,"langlinks":[{"lang":"zh"}]}
+    ]}});
+    let mut next = page.clone();
+    next["continue"] = json!({"continue":"go"});
+    let mut replies = pages();
+    replies.push(("formatversion=2", Ok(next.to_string())));
+    replies.push(("continue=go", Ok(page.to_string())));
+    for _ in 0..2 {
+        replies.push(("formatversion=2", Ok(page.to_string())));
+    }
+    let (found, ok) = fixture(replies, Evidence::discover(&client)).await;
+    assert!(ok);
+    let report = found.review(
+        "",
+        "",
+        std::slice::from_ref(&json!({"actors":"春ゆき"})).iter(),
+    );
+    assert!(report.evidence.contains("春雪"));
+    let mut replies = pages();
+    replies.extend([("formatversion=2", Ok(next.to_string()))]);
+    for _ in 1..30 {
+        replies.push(("continue=go", Ok(next.to_string())));
+    }
+    assert!(!fixture(replies, Evidence::discover(&client)).await.1);
+}
+
+#[test]
+fn rejects_unsafe_evidence_and_preserves_confirmed_profiles() {
+    let mut ev = Evidence::default();
+    for (raw, name, url) in [
+        ("", "甲", "https://a"),
+        ("AA", "", "https://a"),
+        ("AA", "Alice", "https://a"),
+        ("AA", "春（はる）", "https://a"),
+        ("AA", "春", "http://a"),
+        ("AA", "春", "https://a b"),
+        ("AA", "春<", "https://a"),
+        ("A", "春", "https://a"),
+    ] {
+        ev.add(false, raw, name, url);
+    }
+    let mut fields = json!({"actors":"AA、A、张三","directors":"BB","actresses":"林叶","_machineSource":{"actresses":"林叶"}});
+    assert_eq!(
+        ev.review("", "bad", std::slice::from_ref(&fields).iter())
+            .pending,
+        4
+    );
+    let pending = "cast\t李春\tAA|春天\thttps://a\tpending";
+    let conflict = format!("{pending}\ncast\t李秋\tAA\thttps://b\tpending");
+    let old = "cast\t旧名\taa\thttps://ja.wikipedia.org/1\ndirector\t旧名\tbb\thttps://a\ncast\t甲\tcc\thttps://a\ncast\t乙\tcc\thttps://b";
+    for _ in 0..2 {
+        ev.add(false, "AA", "新名", "https://aduo.com.tw/1");
+        ev.add(true, "BB", "不同", "https://ja.wikipedia.org/2");
+    }
+    for config in [pending, &conflict] {
+        for report in [
+            ev.review(config, old, [].iter()),
+            ev.review(config, old, std::slice::from_ref(&fields).iter()),
+        ] {
+            assert!(report.evidence.contains("director\t旧名"));
+            assert!(!report.evidence.contains("cc\t"));
+        }
+    }
+    let report = ev.review(pending, old, std::slice::from_ref(&fields).iter());
+    assert!(report.evidence.contains("新名"));
+    let mut other = Evidence::default();
+    other.add(false, "AA", "小花", "https://ja.wikipedia.org/2");
+    assert_eq!(
+        other.review(pending, old, [].iter()).evidence,
+        other
+            .review(pending, old, std::slice::from_ref(&fields).iter())
+            .evidence
+    );
+    let config = "cast\t花\tRose|Lily\thttps://a";
+    let evidence = format!("{old}\ncast\t百合\tlily\thttps://b\ncast\t花\tother\thttps://a");
+    let registry = CreditNames::with_evidence(config, &evidence);
+    fields["actors"] = json!("Lily");
+    registry.apply(&mut fields, &[], "zh");
+    assert_eq!(fields["actors"], "花");
+    for line in [
+        "cast\t李\tAA\thttps://a\tother",
+        "cast\t\tAA\thttps://a",
+        "cast\tあ\tAA\thttps://a",
+        "cast\t李\t\thttps://a",
+    ] {
+        assert!(CreditNames::parse(line).aliases.is_empty());
+    }
+}
+
+#[test]
+fn identities_keep_role_specific_aliases_and_ignore_missing_or_ambiguous_ids() {
+    let ids=actress_sources(&json!({"sources":[{"provider":"R18.dev","status":"ok","data":{"combined_json":{"actresses":[{"id":0},{"id":1,"name":"林叶","name_kanji":"林叶"}]}}}]})).unwrap();
+    let directory = names();
+    let rows = directory.actresses(&json!({"actresses":"Haru Lin、林秋"}), &ids);
+    assert_eq!(rows[0].r18_id, Some(1));
+    assert_eq!(rows[0].rank, 2);
+    assert!(rows[1].aliases.is_empty());
+    let sources = json!({"林秋":1,"林叶":3,"林晴":4,"":1});
+    let rows = directory.actresses(&json!({"actresses":"林秋、Haru Lin、ゆき、Jane"}), &sources);
+    assert_eq!(rows[0].r18_id, Some(1));
+    assert_eq!(rows[1].r18_id, None);
+    for visible in ["春、夏", ",", "あき"] {
+        let row=directory.actresses(&json!({"actresses":visible,"_machine":{"actresses":visible},"_machineSource":{"actresses":"花子"}}),&json!({}));
+        assert_eq!(row[0].rank, 0);
+    }
+}
+
+#[test]
+fn validates_partial_credit_lists_roles_and_replacements() {
+    assert!(CreditNames::enabled("av", "zh"));
+    assert!(!CreditNames::enabled("movie", "zh"));
+    let mut names = CreditNames::parse(
+        "cast\t林春\tAlice|A|林はる\thttps://a\ncast\t其他\tBB\thttps://b\ncast\t不同\tBB\thttps://c",
+    );
+    for (raw, reply) in [
+        ("", "林春"),
+        ("Alice", "春（はる）"),
+        ("Alice", ""),
+        ("Alice", "Alice"),
+        ("Alice、Bob", "林春、李秋"),
+        ("Alice,Bob", "林春"),
+        ("Alice", "林,春"),
+    ] {
+        names.previous(false, raw, reply);
+        let source = Texts::from([
+            ("actors".into(), raw.into()),
+            ("actresses".into(), raw.into()),
+        ]);
+        let mut values = Texts::from([("actresses".into(), reply.into())]);
+        CreditNames::check_replies("zh", &source, &mut values);
+        if reply.contains(',') {
+            assert!(values.is_empty());
+        }
+    }
+    let mut film = json!({"actresses":"Alice","title":"Alice xAlice Alice2","summary":"Alice","aliases":"Alice（はる）","_machine":{"title":"Alice xAlice Alice2"},"_machineSource":{"title":"Previous"}});
+    names.apply(&mut film, &[], "zh");
+    assert_eq!(film["title"], "林春 xAlice Alice2");
+    assert_eq!(film["_machineSource"]["title"], "Previous");
+    assert_eq!(film["aliases"], "Alice（はる）");
+    assert!(names.apply(&mut film, &[], "en").is_empty());
+    for (raw, visible) in [
+        ("Alice、Bob", "林"),
+        ("Alice、Bob", "Al、Bob"),
+        ("Alice、Bob", "春（はる）、秋"),
+        ("Alice", "春"),
+        ("Alice", "林はる"),
+        ("Alice、Bob", "旧、花子"),
+    ] {
+        let mut v =
+            json!({"actors":visible,"_machine":{"actors":visible},"_machineSource":{"actors":raw}});
+        names.apply(&mut v, &[], "zh");
+        names.reconcile(&mut v, &[], "zh");
+        assert!(!v["actors"].as_str().unwrap().is_empty());
+    }
+    let long = "春".repeat(6000);
+    let mut v = json!({"actors":"Alice、あき","title":format!("Alice{long}")});
+    names.reconcile(&mut v, &[], "zh");
+    assert_eq!(v["actors"], "Alice、あき");
+    assert!(v["title"].as_str().unwrap().starts_with("Alice"));
+    let mut v = json!({"actors":format!("Alice、{long}")});
+    names.reconcile(&mut v, &[], "zh");
+    assert!(v["actors"].as_str().unwrap().starts_with("Alice"));
+    assert!(!super::valid(&long));
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_rosters_and_pagination_stop_without_claiming_completion() {
+    let client = Client::new();
+    let missing = || vec![("lang=zh-TW", Err(Failure::NotFound))];
+    assert!(
+        fixture(missing(), CreditNames::directory(&client))
+            .await
+            .is_none()
+    );
+    for response in [
+        Err(Failure::NotFound),
+        Ok("broken".into()),
+        Ok("{}".into()),
+        Ok(json!({"query":{"pages":[]},"continue":{"continue":1}}).to_string()),
+    ] {
+        let mut responses = missing();
+        responses.push(("formatversion=2", response));
+        assert!(!fixture(responses, Evidence::discover(&client)).await.1);
+    }
+    assert!(
+        roster(
+            r#"<a class="creator-wall-link" title="林" href="/other"></a>"#,
+            ""
+        )
+        .is_none()
+    );
+    assert!(actress_sources(&json!({"sources":[{"provider":"R18.dev","status":"ok"}]})).is_none());
+    assert!(
+        CreditNames::default()
+            .apply(&mut json!({}), &[], "zh")
+            .is_empty()
+    );
+    let registry = CreditNames::parse("cast\tStar\tAlice\thttps://a");
+    let mut film = json!({"actors":"Alice","title":"Alice"});
+    registry.apply(&mut film, &[], "zh");
+    assert_eq!(film["title"], "Alice");
+    let source = Texts::from([
+        ("actors".into(), "Alice".into()),
+        ("actresses".into(), "Alice".into()),
+    ]);
+    let mut reply = Texts::from([
+        ("actors".into(), "原译".into()),
+        ("actresses".into(), format!("{}林春", " ".repeat(260))),
+    ]);
+    CreditNames::check_replies("zh", &source, &mut reply);
+    assert_eq!(reply["actors"], "原译");
 }

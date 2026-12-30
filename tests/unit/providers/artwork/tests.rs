@@ -75,6 +75,7 @@ fn normalizes_provider_sizes_without_rewriting_other_paths_or_signed_links() {
         assert!(preview(url).is_none());
         assert!(original_url(&format!("{url}?signature=private")).is_none());
     }
+    assert!(original_url("https://artworks.thetvdb.com/other/a.jpg").is_none());
     for invalid in [
         "not a URL",
         "https://image.tmdb.org/bad",

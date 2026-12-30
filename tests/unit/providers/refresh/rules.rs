@@ -501,3 +501,18 @@ fn movie_plot_requires_release_year_and_unambiguous_link_evidence() {
     translation::summary_sources(&mut fields, &source, &[]);
     assert!(fields.is_null());
 }
+
+#[test]
+fn retry_keeps_the_original_source_and_rejects_numbered_placeholders() {
+    assert!(!translation::acceptable("zh-CN", "第2集"));
+    assert!(!translation::acceptable_field("zh-CN", "companies", "かな"));
+    let mut fields =
+        json!({"actors":"123","_machine":{"actors":"123"},"_machineSource":{"actors":"old"}});
+    assert!(translation::apply_translations(
+        &mut fields,
+        "zh-CN",
+        &BTreeMap::from([("actors".into(), "123".into())]),
+        &BTreeMap::new()
+    ));
+    assert_eq!(fields["_machineSource"]["actors"], "old");
+}
