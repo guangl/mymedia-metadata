@@ -31,6 +31,7 @@
   "av::filename::tests::invalid_utf8_never_falls_back_to_a_different_identifier",
   "av::filename::tests::only_standalone_identifiers_may_leave_the_library",
   "av::filename::tests::sends_only_the_private_identifier",
+  "av::filename::tests::strips_bare_domains_only_for_unambiguous_private_releases",
   "av::filename::tests::skips_missing_stems_and_ambiguous_or_absent_parent_numbers",
   "av::identifier::tests::accepts_compact_and_multi_part_codes_without_merging_distinct_ids",
   "av::identifier::tests::normalizes_special_ids_for_exact_matching",

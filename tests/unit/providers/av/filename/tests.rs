@@ -81,6 +81,33 @@ fn flat_private_names_keep_parts_and_require_a_unique_number() {
 }
 
 #[test]
+fn strips_bare_domains_only_for_unambiguous_private_releases() {
+    let path = Path::new("4k688.com@MIDA-886.mp4");
+    for incoming in [true, false] {
+        assert_eq!(
+            super::preserved(path, incoming).as_deref(),
+            Some("MIDA-886")
+        );
+    }
+    let stem = "www.some-site.CO.UK@ABC-123-CD2-C.1080p";
+    assert_eq!(private_organized_stem(stem), "ABC-123-CD2-C.1080p");
+    assert_eq!(super::private_flat_stem(stem), "ABC-123-CD2-C");
+    for original in [
+        "example.test@clip",
+        "example.test@ABC-123 DEF-456",
+        "ABC-123.com@DEF-456",
+        "tag@ABC-123",
+        "cut 2.test@ABC-123",
+        "bad..test@ABC-123",
+        "bad-.test@ABC-123",
+        "v1.2@ABC-123",
+    ] {
+        assert_eq!(super::private_flat_stem(original), original);
+        assert_eq!(private_organized_stem(original), original);
+    }
+}
+
+#[test]
 fn only_standalone_identifiers_may_leave_the_library() {
     assert_eq!(
         private_flat_number("ABC-123.1080p").as_deref(),

@@ -66,6 +66,21 @@ pub fn without_site(stem: &str) -> &str {
     stem
 }
 
+// An unbracketed prefix can also be part of the release name. Only remove
+// a domain, and never hide a competing catalogue number in its labels.
+fn naming_stem(stem: &str) -> &str {
+    static DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
+    });
+    if let Some((site, name)) = stem.split_once('@')
+        && DOMAIN.is_match(site)
+        && matches!(private_number(site), Ok(None))
+    {
+        return name;
+    }
+    without_site(stem)
+}
+
 pub fn av_code(stem: &str) -> Option<String> {
     if let Some(code) = Identifier::special_filename(stem) {
         return Some(code);
@@ -106,7 +121,7 @@ pub fn private_flat_stem(stem: &str) -> &str {
         ))
         .unwrap()
     });
-    let mut cleaned = without_site(stem).trim_start_matches('@');
+    let mut cleaned = naming_stem(stem).trim_start_matches('@');
     while let Some(found) = SUFFIX.find(cleaned) {
         cleaned = &cleaned[..found.start()];
     }
@@ -139,7 +154,7 @@ pub fn private_code(path: &Path) -> Option<String> {
 }
 
 pub fn private_organized_stem(stem: &str) -> &str {
-    let cleaned = without_site(stem);
+    let cleaned = naming_stem(stem);
     if cleaned != stem && matches!(private_number(cleaned), Ok(Some(_))) {
         cleaned
     } else {
