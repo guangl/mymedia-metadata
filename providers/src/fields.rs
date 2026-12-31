@@ -377,11 +377,7 @@ pub fn readiness(v: &mut Value) {
                 key.into(),
                 Value::String(text.trim().chars().take(512).collect()),
             );
-            stale |= v["other_fields"].as_array().is_some_and(|keys| {
-                keys.iter()
-                    .enumerate()
-                    .any(|(i, k)| k == key && v["other_texts"][i] == text)
-            });
+            stale |= v["other_translations"][key] == text;
         }
     }
     let scrape = if let Some(hold) = v["refresh_hold"].as_str() {

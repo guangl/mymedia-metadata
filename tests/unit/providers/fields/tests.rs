@@ -384,13 +384,10 @@ fn public_readiness_prioritizes_holds_failures_and_untranslated_fields() {
         (json!({"meta_episode_title":""}), "episode"),
         (json!({"meta_episode_summary":""}), "episode"),
         (
-            json!({"other_fields":["genres","summary"],"other_texts":["","Summary"]}),
+            json!({"other_translations":{"genres":"","summary":"Summary"}}),
             "translation",
         ),
-        (
-            json!({"other_fields":["summary"],"other_texts":["stale"]}),
-            "done",
-        ),
+        (json!({"other_translations":{"summary":"stale"}}), "done"),
         (json!({"kind":"movie"}), "done"),
     ] {
         let mut row = base.clone();
